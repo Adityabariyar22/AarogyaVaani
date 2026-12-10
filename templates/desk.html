@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Supervisor &amp; Front-Desk Dashboard — ArogyaVaani</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark">+</div>
+      <div>
+        <div class="brand-title">Supervisor &amp; Front-Desk Operations Desk</div>
+        <div class="brand-sub">Live Call Monitoring • Escalation Handoffs • Patient Journey Tracking</div>
+      </div>
+    </div>
+    <nav class="nav-links">
+      <a href="/" class="nav-pill">Patient Reception</a>
+      <a href="/desk" class="nav-pill active">
+        Supervisor Desk
+        <span id="desk-escalation-badge" class="badge-count hidden">0</span>
+      </a>
+      <button id="reset-demo-btn" class="nav-pill" type="button" title="Restore initial synthetic demo data">Reset Demo DB</button>
+    </nav>
+  </header>
+
+  <main class="page-shell">
+    <!-- KPI Row -->
+    <section class="kpi-grid">
+      <div class="kpi-card">
+        <div class="kpi-label">Active Calls</div>
+        <div id="kpi-active-calls" class="kpi-value">0</div>
+      </div>
+      <div class="kpi-card alert">
+        <div class="kpi-label">Urgent Escalations (STAFF_REQUIRED)</div>
+        <div id="kpi-escalations" class="kpi-value">0</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Registered Demo Patients</div>
+        <div id="kpi-patients" class="kpi-value">0</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Active Booked Appointments</div>
+        <div id="kpi-appointments" class="kpi-value">0</div>
+      </div>
+    </section>
+
+    <!-- Journey Breakdown Strip -->
+    <section class="card" style="margin-bottom: 16px;">
+      <div class="card-body" style="padding: 12px 16px; display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px;">
+        <span style="font-size:12px; font-weight:700; color:var(--text-muted); text-transform:uppercase;">Patient Journey Breakdown:</span>
+        <div id="journey-breakdown" style="display:flex; flex-wrap:wrap; gap:8px;"></div>
+      </div>
+    </section>
+
+    <!-- Tabs -->
+    <div class="tabs-bar">
+      <button class="tab-btn active" data-tab="calls">Live Calls &amp; Escalations</button>
+      <button class="tab-btn" data-tab="patients">Patient Journeys &amp; Records</button>
+      <button class="tab-btn" data-tab="appointments">Appointments &amp; Doctors</button>
+      <button class="tab-btn" data-tab="reports">Reports &amp; Notifications</button>
+      <button class="tab-btn" data-tab="kb">Approved Knowledge Base</button>
+    </div>
+
+    <!-- Tab 1: Live Calls & Escalations -->
+    <section id="tab-calls" class="tab-panel">
+      <div class="desk-split">
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">Call Queue</h2>
+            <span class="meta-line">Auto-refreshes live</span>
+          </div>
+          <div id="call-queue-list" class="card-body" style="max-height:600px; overflow-y:auto;"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 id="selected-call-title" class="card-title">Select a call to inspect or take over</h2>
+              <div id="selected-call-meta" class="meta-line">No call selected</div>
+            </div>
+            <div style="display:flex; gap:8px; flex-wrap:wrap;">
+              <button id="takeover-btn" class="btn btn-primary btn-sm" type="button" disabled>Take Over Call</button>
+              <button id="resolve-followup-btn" class="btn btn-sm" type="button" disabled>Resolve → Follow-Up</button>
+              <button id="resolve-ai-btn" class="btn btn-sm" type="button" disabled>Return to AI</button>
+              <button id="desk-end-call-btn" class="btn btn-danger-outline btn-sm" type="button" disabled>End Call</button>
+            </div>
+          </div>
+          <div class="card-body">
+            <div id="selected-call-flags" style="margin-bottom:10px; display:flex; gap:6px; flex-wrap:wrap;"></div>
+            <div id="desk-transcript" class="desk-transcript">
+              <div class="meta-line">Click any call on the left to view live transcript and respond as Front-Desk Staff.</div>
+            </div>
+            <form id="staff-reply-form" class="chat-composer" style="padding:0;">
+              <input id="staff-reply-input" type="text" placeholder="Type a front-desk staff reply to send directly to the patient..." disabled />
+              <button id="staff-send-btn" class="btn btn-primary" type="submit" disabled>Send as Staff</button>
+            </form>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tab 2: Patient Journeys -->
+    <section id="tab-patients" class="tab-panel hidden">
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title">Persistent Patient Records &amp; Journey States</h2>
+          <input id="patient-search-input" type="search" placeholder="Search name, phone, or PAT code..." style="padding:6px 10px; border:1px solid var(--border); border-radius:8px; font-size:13px;" />
+        </div>
+        <div class="card-body" style="overflow-x:auto;">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Patient ID</th>
+                <th>Name &amp; Contact</th>
+                <th>Journey State</th>
+                <th>Latest Appointment</th>
+                <th>Recent Journey Audit</th>
+              </tr>
+            </thead>
+            <tbody id="patients-table-body"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tab 3: Appointments & Doctors -->
+    <section id="tab-appointments" class="tab-panel hidden">
+      <div class="card" style="margin-bottom:16px;">
+        <div class="card-header">
+          <h2 class="card-title">Doctor Availability Overview</h2>
+        </div>
+        <div id="doctors-grid" class="card-body" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(260px, 1fr)); gap:12px;"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title">Scheduled Appointments</h2>
+        </div>
+        <div class="card-body" style="overflow-x:auto;">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Ref</th>
+                <th>Patient</th>
+                <th>Doctor &amp; Department</th>
+                <th>Date &amp; Time</th>
+                <th>Status</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="appointments-table-body"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tab 4: Reports & Notifications -->
+    <section id="tab-reports" class="tab-panel hidden">
+      <div class="card" style="margin-bottom:16px;">
+        <div class="card-header">
+          <h2 class="card-title">Send Completed Report Notification to Patient</h2>
+        </div>
+        <div class="card-body">
+          <form id="create-report-form" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(210px, 1fr)); gap:10px; align-items:end;">
+            <div>
+              <label for="report-patient-select" class="meta-line" style="display:block; margin-bottom:4px;">Patient</label>
+              <select id="report-patient-select" style="width:100%; padding:8px 10px; border:1px solid var(--border); border-radius:8px; font-size:13px;" required></select>
+            </div>
+            <div>
+              <label for="report-dept-select" class="meta-line" style="display:block; margin-bottom:4px;">Department</label>
+              <select id="report-dept-select" style="width:100%; padding:8px 10px; border:1px solid var(--border); border-radius:8px; font-size:13px;">
+                <option value="Cardiology">Cardiology</option>
+                <option value="General Medicine">General Medicine</option>
+                <option value="Orthopedics">Orthopedics</option>
+                <option value="Pediatrics">Pediatrics</option>
+                <option value="Dermatology">Dermatology</option>
+                <option value="ENT">ENT</option>
+              </select>
+            </div>
+            <div>
+              <label for="report-title-input" class="meta-line" style="display:block; margin-bottom:4px;">Report Title</label>
+              <input id="report-title-input" type="text" placeholder="e.g. Complete Blood Count (CBC)" style="width:100%; padding:8px 10px; border:1px solid var(--border); border-radius:8px; font-size:13px;" required />
+            </div>
+            <div style="grid-column: 1 / -1;">
+              <label for="report-summary-input" class="meta-line" style="display:block; margin-bottom:4px;">Report Findings Summary (protected by patient OTP)</label>
+              <input id="report-summary-input" type="text" placeholder="e.g. Hemoglobin 13.8 g/dL (Normal), WBC 6,800/uL (Normal)." style="width:100%; padding:8px 10px; border:1px solid var(--border); border-radius:8px; font-size:13px;" required />
+            </div>
+            <div>
+              <button id="create-report-btn" class="btn btn-primary" type="submit">Mark Completed &amp; Notify Patient</button>
+            </div>
+          </form>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title">Patient Lab Reports &amp; Notification Status</h2>
+        </div>
+        <div class="card-body" style="overflow-x:auto;">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Report Code</th>
+                <th>Patient</th>
+                <th>Report &amp; Department</th>
+                <th>Findings Summary</th>
+                <th>Status</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody id="reports-table-body"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tab 5: Knowledge Base -->
+    <section id="tab-kb" class="tab-panel hidden">
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title">Approved Hospital Knowledge Base (Grounding Source)</h2>
+        </div>
+        <div id="kb-articles-list" class="card-body" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(320px, 1fr)); gap:14px;"></div>
+      </div>
+    </section>
+  </main>
+
+  <script src="/static/desk.js"></script>
+</body>
+</html>

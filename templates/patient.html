@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ArogyaVaani — Patient Voice Reception</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark">+</div>
+      <div>
+        <div class="brand-title">ArogyaVaani</div>
+        <div class="brand-sub">Voice-First Operations Assistant • Round 1 Prototype (Demo Data Only)</div>
+      </div>
+    </div>
+    <nav class="nav-links">
+      <a href="/" class="nav-pill active">Patient Reception</a>
+      <a href="/desk" class="nav-pill" target="_blank" rel="noopener">
+        Supervisor Desk
+        <span id="nav-escalation-badge" class="badge-count hidden">0</span>
+      </a>
+    </nav>
+  </header>
+
+  <main class="page-shell">
+    <div class="patient-grid">
+      <!-- Left Column: Voice Studio & Demo Journeys -->
+      <section>
+        <div class="card voice-hero">
+          <div class="card-header">
+            <h2 class="card-title">Voice Reception Studio</h2>
+            <span id="call-status-pill" class="status-pill">Connecting</span>
+          </div>
+          <div class="card-body">
+            <div class="orb-wrap">
+              <button id="mic-orb-btn" class="mic-orb" title="Click to toggle microphone">
+                <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/>
+                  <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+                  <line x1="12" x2="12" y1="19" y2="22"/>
+                </svg>
+              </button>
+              <div id="wave-bars" class="wave-bars"></div>
+              <div id="voice-caption" class="voice-caption">Click microphone or type below to talk</div>
+            </div>
+
+            <div class="voice-controls">
+              <button id="toggle-mic-btn" class="btn btn-soft-light">Enable Mic</button>
+              <button id="interrupt-btn" class="btn btn-soft-light" disabled>Interrupt AI</button>
+              <button id="new-call-btn" class="btn btn-soft-light">New Call</button>
+              <button id="end-call-btn" class="btn btn-soft-light">End Call</button>
+            </div>
+
+            <div class="voice-settings">
+              <div class="setting-row">
+                <label for="lang-select">Language Mode</label>
+                <select id="lang-select">
+                  <option value="auto">Auto (English + Hinglish)</option>
+                  <option value="en">English</option>
+                  <option value="hinglish">Hinglish / Hindi</option>
+                </select>
+              </div>
+              <label class="setting-row" style="cursor:pointer;">
+                <span>Spoken AI Replies (TTS)</span>
+                <input id="tts-toggle" type="checkbox" checked />
+              </label>
+              <label class="setting-row" style="cursor:pointer;">
+                <span>Hands-free Voice Barge-in</span>
+                <input id="bargein-toggle" type="checkbox" />
+              </label>
+              <label class="setting-row" style="cursor:pointer;">
+                <span>Speak Slowly</span>
+                <input id="slow-toggle" type="checkbox" />
+              </label>
+            </div>
+          </div>
+        </div>
+
+        <div class="card journey-launcher">
+          <div class="card-header">
+            <h2 class="card-title">3 Predefined Demo Journeys</h2>
+          </div>
+          <div class="card-body">
+            <button id="demo-j1-btn" class="demo-btn" type="button">
+              <strong>1. New Patient Registration &amp; Booking</strong>
+              <span>Starts fresh call as new caller to register, complete intake, book slot &amp; receive prep.</span>
+            </button>
+            <button id="demo-j2-btn" class="demo-btn" type="button">
+              <strong>2. Returning Patient Reschedule + FAQ</strong>
+              <span>Calls as Priya Nair (9000000001) to ask Cardiology location &amp; reschedule visit.</span>
+            </button>
+            <button id="demo-j3-btn" class="demo-btn urgent" type="button">
+              <strong>3. Urgent Symptom Escalation &amp; Handoff</strong>
+              <span>Triggers red-flag chest pain detection, alerts Supervisor Desk &amp; waits for staff takeover.</span>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Center Column: Conversation Transcript -->
+      <section class="card chat-card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">Live Conversation</h2>
+            <div id="call-id-label" class="meta-line">Session initializing...</div>
+          </div>
+          <div style="display:flex; gap:8px; align-items:center;">
+            <button id="ask-staff-btn" class="btn btn-sm btn-danger-outline" type="button">Request Staff</button>
+          </div>
+        </div>
+
+        <div id="escalation-banner" class="chat-banner urgent">
+          <span id="escalation-banner-text">Staff review requested — alert sent to Supervisor Desk.</span>
+          <a href="/desk" target="_blank" rel="noopener" class="btn btn-sm btn-danger">Open Supervisor Desk</a>
+        </div>
+
+        <div id="chat-messages" class="chat-messages"></div>
+
+        <div class="quick-chips">
+          <button class="chip" data-text="Hi, I am a new patient and I want to book an appointment">New Patient Booking</button>
+          <button class="chip" data-text="Hi, I'm a returning patient, phone 9000000001">Returning (9000000001)</button>
+          <button class="chip" data-text="Where is Cardiology located and what documents do I need?">FAQ: Location &amp; Docs</button>
+          <button class="chip" data-text="Namaste, mujhe kal ka appointment reschedule karna hai">Hinglish Reschedule</button>
+        </div>
+
+        <form id="chat-form" class="chat-composer">
+          <input id="chat-input" type="text" placeholder="Type a message or enable microphone to speak..." autocomplete="off" />
+          <button id="send-btn" class="btn btn-primary" type="submit">Send</button>
+        </form>
+      </section>
+
+      <!-- Right Column: Persistent Patient Journey State -->
+      <aside class="card journey-column">
+        <div class="card-header">
+          <h2 class="card-title">Patient Journey Context</h2>
+          <span id="patient-code-tag" class="tag">Unidentified</span>
+        </div>
+        <div class="card-body">
+          <div id="patient-summary" class="patient-summary">
+            <h4>New / Unidentified Caller</h4>
+            <div class="meta-line">Say "new patient" to register, or share a 10-digit phone number (e.g., 9000000001) to load returning history.</div>
+          </div>
+
+          <div style="font-size:12px; font-weight:700; margin-bottom:8px; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.03em;">
+            Journey State Machine
+          </div>
+          <div id="journey-state-list" class="state-list"></div>
+
+          <div id="active-appointment-box" class="apt-box hidden"></div>
+
+          <div style="font-size:12px; font-weight:700; margin-top:16px; margin-bottom:6px; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.03em;">
+            Notifications &amp; Lab Reports (OTP)
+          </div>
+          <div id="reports-panel" class="patient-summary" style="margin-bottom:0;">
+            <div class="meta-line">Identify yourself (phone or Patient ID) to receive report notifications and view reports.</div>
+          </div>
+
+          <div style="font-size:12px; font-weight:700; margin-top:16px; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.03em;">
+            Journey Audit Timeline
+          </div>
+          <div id="journey-timeline" class="timeline-list">
+            <div class="meta-line">State transitions will appear here automatically.</div>
+          </div>
+        </div>
+      </aside>
+    </div>
+  </main>
+
+  <script src="/static/patient.js"></script>
+</body>
+</html>
