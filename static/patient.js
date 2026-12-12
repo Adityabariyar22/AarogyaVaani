@@ -500,21 +500,26 @@
 
   function selectPreferredVoice(targetLang = "en-IN") {
     const voices = window.speechSynthesis.getVoices() || [];
+    const pickBest = (langRegex, preferredNames) => {
+      const matching = voices.filter((v) => langRegex.test(v.lang));
+      for (const name of preferredNames) {
+        const hit = matching.find((v) => v.name.toLowerCase().includes(name));
+        if (hit) return hit;
+      }
+      return matching.find((v) => /natural|online|google/i.test(v.name)) || matching[0] || null;
+    };
+
     if (/^hi/i.test(targetLang)) {
       return (
-        voices.find((v) => v.localService && /hi-IN/i.test(v.lang)) ||
-        voices.find((v) => /hi-IN/i.test(v.lang)) ||
-        voices.find((v) => v.localService && /en-IN/i.test(v.lang)) ||
-        voices.find((v) => /en-IN/i.test(v.lang)) ||
+        pickBest(/hi-IN/i, ["swara", "google", "madhur", "kalpana", "hemant"]) ||
+        pickBest(/en-IN/i, ["neerja", "prabhat", "google", "heera", "ravi"]) ||
         voices[0] ||
         null
       );
     }
     return (
-      voices.find((v) => v.localService && /en-IN/i.test(v.lang)) ||
-      voices.find((v) => /en-IN/i.test(v.lang)) ||
-      voices.find((v) => v.localService && /en-/i.test(v.lang)) ||
-      voices.find((v) => /en-/i.test(v.lang)) ||
+      pickBest(/en-IN/i, ["neerja", "prabhat", "google", "heera", "ravi"]) ||
+      pickBest(/en-/i, ["aria", "jenny", "google", "natural"]) ||
       voices[0] ||
       null
     );
@@ -665,7 +670,7 @@
     const rec = new SpeechRec();
     rec.lang = getDesiredSpeechLang();
     rec.interimResults = true;
-    rec.continuous = expectingPhoneInput();
+    rec.continuous = true;
     recognition = rec;
 
     recognitionStartWatchdog = setTimeout(() => {
@@ -676,6 +681,8 @@
     }, 3500);
 
     let stableResetTimer = null;
+    let turnBuffer = "";
+    let turnFlushTimer = null;
     rec.onstart = () => {
       if (recognition !== rec) return;
       console.log("[Mic/STT] Recognition started (lang=" + rec.lang + ", continuous=" + rec.continuous + ")");
@@ -701,6 +708,10 @@
       if (recognition === rec) {
         recognitionErrorCount = 0;
         speechActivityTarget = 0.78;
+        if (isSpeaking && bargeinToggle.checked) {
+          console.log("[Mic/STT] Speech started during AI playback; stopping AI speech");
+          stopSpeaking();
+        }
       }
     };
 
@@ -733,7 +744,8 @@
           interimCaption = `Heard: "${cleanInterim}"`;
         }
         setStatusUI();
-        if (isSpeaking && bargeinToggle.checked) {
+        if (isSpeaking && bargeinToggle.checked && cleanInterim.length >= 2) {
+          console.log("[Mic/STT] Barge-in detected; stopping AI speech");
           stopSpeaking();
         }
       }
@@ -758,11 +770,18 @@
           }, flushDelay);
         } else {
           clearPhoneBuffer();
-          if (stableResetTimer) clearTimeout(stableResetTimer);
-          interimCaption = "";
-          if (isSpeaking) stopSpeaking();
-          detachRecognition(true);
-          sendMessage(cleanFinal);
+          turnBuffer = `${turnBuffer} ${cleanFinal}`.trim();
+          if (turnFlushTimer) clearTimeout(turnFlushTimer);
+          turnFlushTimer = setTimeout(() => {
+            turnFlushTimer = null;
+            const payload = turnBuffer.trim();
+            turnBuffer = "";
+            if (stableResetTimer) clearTimeout(stableResetTimer);
+            interimCaption = "";
+            if (isSpeaking) stopSpeaking();
+            detachRecognition(true);
+            if (payload) sendMessage(payload);
+          }, 650);
         }
       }
     };

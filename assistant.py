@@ -28,8 +28,8 @@ from llm_client import generate_grounded_reply
 
 URGENT_PATTERNS: list[tuple[str, str]] = [
     (r"\b(chest pain|chest tightness|chest pressure|pain in my chest|heart attack)\b", "Chest pain / cardiac red flag"),
-    (r"\b(seene mein dard|seene me dard|chhati mein dard|dil mein dard|chaati me dard)\b", "Chest pain (Hinglish)"),
-    (r"(सीने में दर्द|छाती में दर्द|दिल में दर्द|हार्ट अटैक)", "Chest pain (Hindi)"),
+    (r"\b(seene mein dard|seene me dard|seene me bahut dard|chhati mein dard|chest mein dard|chest me dard|dil mein dard|chaati me dard|bahut tez dard)\b", "Chest pain (Hinglish)"),
+    (r"(सीने में.*दर्द|छाती में.*दर्द|दिल में.*दर्द|हार्ट अटैक|सीने में भारीपन|सांस लेने में दिक्कत)", "Chest pain (Hindi)"),
     (r"\b(shortness of breath|difficulty breathing|trouble breathing|can'?t breathe|cannot breathe|hard to breathe|gasping)\b", "Severe breathing difficulty"),
     (r"\b(saans lene mein dikkat|saans phool|saans nahi aa|dam ghut)\b", "Breathing distress (Hinglish)"),
     (r"(सांस लेने में दिक्कत|सांस फूल|सांस नहीं आ|दम घुट)", "Breathing distress (Hindi)"),
@@ -556,6 +556,15 @@ def _looks_like_greeting(text: str) -> bool:
 def _detect_primary_intent(text: str) -> str | None:
     lowered = (text or "").lower()
     if any(
+        neg in lowered
+        for neg in [
+            "don't want to book", "dont want to book", "do not want to book",
+            "don't book", "dont book", "not booking", "no appointment",
+            "nahi book", "book nahi", "नहीं बुक", "बुक नहीं",
+        ]
+    ):
+        return None
+    if any(
         w in lowered
         for w in [
             "reschedule", "re-schedule", "re schedule", "rescedule", "rescheduled",
@@ -839,19 +848,17 @@ def process_patient_message(
                 db_path=db_path,
             )
 
-    # Try identifying an existing patient if not yet linked to this call (never hijack active registration!)
+    # Try identifying an existing patient only when explicit Patient ID (PAT-xxxx) is provided
     can_auto_identify = (
         not patient
         and flow != "REGISTER_PATIENT"
         and detected_intent != "register"
         and flow_data.get("pending_intent") != "register"
-        and (extracted_phone or extracted_code or (extracted_name and flow != "CHOOSE_PATIENT_TYPE"))
+        and bool(extracted_code)
     )
     if can_auto_identify:
         found = find_patient(
-            phone=extracted_phone,
             patient_code=extracted_code,
-            full_name=extracted_name if (extracted_name and not extracted_phone and not extracted_code) else None,
             db_path=db_path,
         )
         if found:
