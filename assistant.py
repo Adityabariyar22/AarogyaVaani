@@ -350,8 +350,19 @@ def _wants_staff(text: str) -> bool:
     return any(phrase in lowered for phrase in STAFF_HANDOFF_PHRASES)
 
 
-def _extract_phone(text: str) -> str | None:
-    converted = _spoken_words_to_digits(text or "")
+def _extract_phone(text: str, *, strict_digits_mode: bool = False) -> str | None:
+    raw = text or ""
+    if strict_digits_mode:
+        # Map common ASR digit homophones when caller is explicitly reciting a phone number
+        homophones = {
+            "won": "1", "to": "2", "too": "2", "tu": "2", "tree": "3", "tin": "3",
+            "for": "4", "ate": "8", "ait": "8",
+        }
+        tokens = re.findall(r"[A-Za-z0-9\u0900-\u097f]+|[^\sA-Za-z0-9\u0900-\u097f]+", raw)
+        digit_like = sum(1 for t in tokens if t.isdigit() or t.lower() in _DIGIT_WORDS)
+        if digit_like >= 4:
+            raw = " ".join(homophones.get(t.lower(), t) for t in tokens)
+    converted = _spoken_words_to_digits(raw)
     cleaned = re.sub(r"(\+91[\s\-,.]?)", " ", converted)
     # Match sequences of digits with spaces, commas, dashes, or dots totaling 10 digits
     compact = re.sub(r"(?<=\d)[\s,\-.]+(?=\d)", "", cleaned)
@@ -667,6 +678,31 @@ def _escalate_to_staff(
     return _reply(call_id, msg, meta={"escalation": True, "urgency": urgency, "flags": flags}, db_path=db_path)
 
 
+def _llm_or_fallback(
+    call_id: str,
+    text: str,
+    language: str,
+    fallback_text: str,
+    *,
+    db_path: Path | None = None,
+) -> dict[str, Any]:
+    """Use Gemini grounded reply for conversational/non-matching inputs, falling back to rule text."""
+    updated_call = update_call(call_id, language=language, db_path=db_path) or get_call_detail(call_id, db_path=db_path)
+    llm_out = generate_grounded_reply(updated_call, text, language, db_path=db_path) if updated_call else None
+    if llm_out:
+        return _reply(
+            call_id,
+            llm_out["text"],
+            meta={
+                "llm_grounded": True,
+                "llm_provider": llm_out["provider"],
+                "llm_model": llm_out["model"],
+            },
+            db_path=db_path,
+        )
+    return _reply(call_id, fallback_text, db_path=db_path)
+
+
 def process_patient_message(
     call_id: str,
     user_text: str,
@@ -733,7 +769,11 @@ def process_patient_message(
     patient = call.get("patient")
 
     # 5. Extract entities opportunistically from any message
-    extracted_phone = _extract_phone(text)
+    strict_phone_mode = (
+        flow_data.get("awaiting") == "phone"
+        or flow in ("IDENTIFY_RETURNING", "REGISTER_PATIENT")
+    )
+    extracted_phone = _extract_phone(text, strict_digits_mode=strict_phone_mode)
     extracted_code = _extract_patient_code(text)
     extracted_dob = _extract_dob(text)
     awaiting_name_now = flow == "REGISTER_PATIENT" and flow_data.get("awaiting") == "full_name"
@@ -743,11 +783,61 @@ def process_patient_message(
     detected_intent = _detect_primary_intent(text)
 
     if extracted_dept:
+        if flow_data.get("department") and flow_data.get("department") != extracted_dept:
+            flow_data.pop("offered_slots", None)
+            flow_data.pop("preferred_doctor", None)
+            flow_data["_dept_switched"] = True
         flow_data["department"] = extracted_dept
     if extracted_date:
         flow_data["preferred_date"] = extracted_date
+    low_msg = text.lower()
+    if any(w in low_msg for w in ("morning", "subah", "am")):
+        flow_data["preferred_time_of_day"] = "morning"
+    elif any(w in low_msg for w in ("afternoon", "dopahar")):
+        flow_data["preferred_time_of_day"] = "afternoon"
+    elif any(w in low_msg for w in ("evening", "shaam", "pm")):
+        flow_data["preferred_time_of_day"] = "evening"
     if detected_intent in ("book", "reschedule") and flow == "IDLE":
         flow_data["pending_intent"] = detected_intent
+
+    # Handle explicit corrections / interruptions ("wait", "changed my mind", "something else", "not that doctor")
+    is_reset_phrase = any(
+        p in low_msg
+        for p in (
+            "changed my mind",
+            "let's do something else",
+            "lets do something else",
+            "something else",
+            "start over",
+            "never mind",
+            "nevermind",
+            "no, that's wrong",
+            "that's wrong",
+            "thats wrong",
+            "galat hai",
+        )
+    ) or low_msg.strip() in ("wait", "wait.", "ruko", "stop")
+    if is_reset_phrase and not extracted_dept and not extracted_date and detected_intent not in ("book", "reschedule", "check_reports", "check_appointment"):
+        update_call(call_id, active_flow="IDLE", flow_data={}, language=language, db_path=db_path)
+        reset_msg = (
+            "Bilkul, koi baat nahi. Bataiye ab main aapki kya madad kar sakti hoon — naya appointment book karna hai, reschedule karna hai, ya report check karni hai?"
+            if language == "hinglish"
+            else "No problem at all. What would you like to do instead — book a new appointment, reschedule, or check reports?"
+        )
+        return _reply(call_id, reset_msg, db_path=db_path)
+
+    if any(p in low_msg for p in ("not that doctor", "different doctor", "another doctor", "doosre doctor")) and flow in ("BOOK_SELECT_SLOT", "RESCHEDULE_SELECT_SLOT"):
+        flow_data.pop("preferred_doctor", None)
+        flow_data.pop("offered_slots", None)
+        if flow == "BOOK_SELECT_SLOT" and patient:
+            return _present_booking_slots(
+                call_id,
+                patient,
+                flow_data,
+                language,
+                prefix="Sure, let's look at other available doctors. " if language != "hinglish" else "Theek hai, doosre doctors ke slots dikhati hoon. ",
+                db_path=db_path,
+            )
 
     # Try identifying an existing patient if not yet linked to this call (never hijack active registration!)
     can_auto_identify = (
@@ -860,15 +950,9 @@ def process_patient_message(
                     )
                 elif awaiting == "phone":
                     follow_hint = (
-                        "\n\nRegistration poora karne ke liye kripya apna 10-digit phone number batayein."
+                        "\n\nRegistration poora karne ke liye kripya apna 10-digit phone number ek-ek digit bolkar batayein."
                         if language == "hinglish"
-                        else "\n\nTo continue registration, please share your 10-digit phone number."
-                    )
-                elif awaiting == "dob":
-                    follow_hint = (
-                        "\n\nRegistration khatam karne ke liye kripya apni date of birth batayein (jaise 1995-08-20)."
-                        if language == "hinglish"
-                        else "\n\nTo finish registration, please share your date of birth (for example, 1995-08-20)."
+                        else "\n\nTo continue registration, please share your 10-digit phone number, speaking digit by digit."
                     )
             elif flow in ("BOOK_SELECT_SLOT", "RESCHEDULE_SELECT_SLOT"):
                 follow_hint = (
@@ -969,16 +1053,24 @@ def process_patient_message(
             except ValueError as exc:
                 return _reply(call_id, f"{exc}", db_path=db_path)
 
-        # Maybe caller wants a different department or date instead
-        if extracted_dept or extracted_date:
-            return _present_booking_slots(call_id, patient, flow_data, language, db_path=db_path)
+        # Maybe caller wants a different department, date, or time of day instead
+        if extracted_dept or extracted_date or any(w in text.lower() for w in ("morning", "afternoon", "evening", "subah", "shaam")):
+            dept_switched = flow_data.pop("_dept_switched", False)
+            prefix = ""
+            if dept_switched and extracted_dept:
+                prefix = (
+                    f"Zaroor! {extracted_dept} ke liye slots dekh rahi hoon. "
+                    if language == "hinglish"
+                    else f"Sure! Let's book {extracted_dept} instead. "
+                )
+            return _present_booking_slots(call_id, patient, flow_data, language, prefix=prefix, db_path=db_path)
 
         retry_slot = (
             "Kripya upar diye gaye options mein se number chunein (jaise '1' ya 'pehla'), ya koi doosra department ya din (jaise 'kal') batayein."
             if language == "hinglish"
             else "Please pick an option number from the list above (for example '1' or 'first'), or tell me another department or date (like 'tomorrow')."
         )
-        return _reply(call_id, retry_slot, db_path=db_path)
+        return _llm_or_fallback(call_id, text, language, retry_slot, db_path=db_path)
 
     if flow == "RESCHEDULE_SELECT_SLOT" and patient:
         offered = flow_data.get("offered_slots", [])
@@ -1063,9 +1155,9 @@ def process_patient_message(
     if detected_intent == "returning" and not patient:
         update_call(call_id, active_flow="IDENTIFY_RETURNING", flow_data=flow_data, language=language, db_path=db_path)
         msg = (
-            "Bilkul! Kripya apna 10-digit phone number ya Patient ID (jaise PAT-1001) batayein."
+            "Bilkul! Kripya apna 10-digit phone number ek-ek digit bolkar batayein ya Patient ID (jaise PAT-1001) batayein."
             if language == "hinglish"
-            else "Of course! Please share your 10-digit registered phone number or your Patient ID (for example, PAT-1001)."
+            else "Of course! Please share your 10-digit registered phone number, speaking digit by digit, or share your Patient ID (for example, PAT-1001)."
         )
         return _reply(call_id, msg, db_path=db_path)
 
@@ -1074,9 +1166,9 @@ def process_patient_message(
             flow_data["pending_intent"] = "reschedule"
             update_call(call_id, active_flow="IDENTIFY_RETURNING", flow_data=flow_data, language=language, db_path=db_path)
             msg = (
-                "Main aapki appointment reschedule karne mein madad kar sakti hoon. Pehle apna 10-digit registered phone number ya Patient ID batayein."
+                "Main aapki appointment reschedule karne mein madad kar sakti hoon. Pehle apna 10-digit registered phone number ek-ek digit bolkar ya Patient ID batayein."
                 if language == "hinglish"
-                else "I can certainly help reschedule your appointment. Please share your 10-digit registered phone number or Patient ID (e.g., 9000000001 or PAT-1001) so I can pull up your booking."
+                else "I can certainly help reschedule your appointment. Please share your 10-digit registered phone number, speaking digit by digit, or your Patient ID (e.g., PAT-1001) so I can pull up your booking."
             )
             return _reply(call_id, msg, db_path=db_path)
         return _enter_reschedule_flow(call_id, patient, flow_data, language, db_path=db_path)
@@ -1086,9 +1178,9 @@ def process_patient_message(
             flow_data["pending_intent"] = "check_appointment"
             update_call(call_id, active_flow="IDENTIFY_RETURNING", flow_data=flow_data, language=language, db_path=db_path)
             msg = (
-                "Kripya apna 10-digit registered phone number ya Patient ID (jaise PAT-1001) batayein taaki main aapki appointment dekh sakoon."
+                "Kripya apna 10-digit registered phone number ek-ek digit bolkar ya Patient ID (jaise PAT-1001) batayein taaki main aapki appointment dekh sakoon."
                 if language == "hinglish"
-                else "Please share your 10-digit registered phone number or Patient ID so I can look up your appointment."
+                else "Please share your 10-digit registered phone number, speaking digit by digit, or your Patient ID so I can look up your appointment."
             )
             return _reply(call_id, msg, db_path=db_path)
         apts = get_patient_appointments(patient["id"], active_only=True, db_path=db_path)
@@ -1112,9 +1204,9 @@ def process_patient_message(
             flow_data["pending_intent"] = "check_reports"
             update_call(call_id, active_flow="IDENTIFY_RETURNING", flow_data=flow_data, language=language, db_path=db_path)
             msg = (
-                "Reports dekhne ke liye pehle apna 10-digit registered phone number ya Patient ID (jaise PAT-1001) batayein."
+                "Reports dekhne ke liye pehle apna 10-digit registered phone number ek-ek digit bolkar ya Patient ID (jaise PAT-1001) batayein."
                 if language == "hinglish"
-                else "To check your lab reports, please share your 10-digit registered phone number or Patient ID (e.g., 9000000001 or PAT-1001) first."
+                else "To check your lab reports, please share your 10-digit registered phone number, speaking digit by digit, or your Patient ID (e.g., PAT-1001) first."
             )
             return _reply(call_id, msg, db_path=db_path)
         return _enter_reports_flow(call_id, patient, flow_data, language, db_path=db_path)
@@ -1126,12 +1218,12 @@ def process_patient_message(
             if language == "hinglish":
                 msg = (
                     "Zaroor, main appointment book karne mein madad karungi. "
-                    "Kya aap naye patient hain (new patient) ya pehle se registered hain (returning patient — apna 10-digit phone number batayein)?"
+                    "Kya aap naye patient hain (new patient) ya pehle se registered hain (returning patient — apna 10-digit phone number ek-ek digit bolkar batayein)?"
                 )
             else:
                 msg = (
                     "I'd be happy to help you book an appointment. Are you a new patient or a returning patient? "
-                    "(If returning, please share your 10-digit phone number; if new, say 'new patient' or tell me your full name.)"
+                    "(If returning, please share your 10-digit phone number digit by digit; if new, say 'new patient' or tell me your full name.)"
                 )
             return _reply(call_id, msg, db_path=db_path)
         return _enter_booking_flow(call_id, patient, flow_data, language, user_text=text, db_path=db_path)
@@ -1148,19 +1240,19 @@ def process_patient_message(
                 db_path=db_path,
             )
         msg = (
-            "Kripya batayein ki aap naye patient hain ('new patient' bolein) ya returning patient hain toh apna 10-digit phone number batayein."
+            "Kripya batayein ki aap naye patient hain ('new patient' bolein) ya returning patient hain toh apna 10-digit phone number ek-ek digit bolkar batayein."
             if language == "hinglish"
-            else "Please let me know if you are a 'new patient' (to register) or share your 10-digit phone number if you are a returning patient."
+            else "Please let me know if you are a 'new patient' (to register) or share your 10-digit phone number digit by digit if you are a returning patient."
         )
         return _reply(call_id, msg, db_path=db_path)
 
     if flow == "IDENTIFY_RETURNING" and not patient:
         msg = (
-            "Mujhe abhi aapka matching patient record nahi mila. Kripya apna 10-digit registered phone number (jaise 9000000001) batayein ya registration ke liye 'new patient' bolein."
+            "Mujhe abhi aapka matching patient record nahi mila. Kripya apna 10-digit registered phone number ek-ek digit bolkar batayein ya registration ke liye 'new patient' bolein."
             if language == "hinglish"
-            else "I couldn't find a matching patient record yet. Please enter a 10-digit registered phone number (for example, 9000000001) or say 'new patient' to register."
+            else "I couldn't find a matching patient record yet. Please share your 10-digit registered phone number, speaking digit by digit, or say 'new patient' to register."
         )
-        return _reply(call_id, msg, db_path=db_path)
+        return _llm_or_fallback(call_id, text, language, msg, db_path=db_path)
 
     # Grounded Cloud LLM fallback for non-predefined open-ended questions
     updated_call = update_call(call_id, language=language, db_path=db_path) or call
@@ -1273,26 +1365,19 @@ def _handle_registration_turn(
         flow_data["reg_phone"] = extracted_phone
     elif flow_data.get("awaiting") == "phone" and not just_started:
         # Validate partial/bad phone input
-        digits = "".join(ch for ch in _normalize_digits(text) if ch.isdigit())
+        digits = "".join(ch for ch in _spoken_words_to_digits(text) if ch.isdigit())
         if digits and len(digits) != 10:
             msg = (
-                "Yeh phone number adhoora lag raha hai — kripya sahi 10-digit mobile number batayein (jaise 9876543210)."
+                "Yeh phone number adhoora lag raha hai — kripya apna 10-digit mobile number ek-ek digit bolkar batayein (jaise 9-8-7-6-5-4-3-2-1-0)."
                 if language == "hinglish"
-                else "That phone number looks incomplete—please share a valid 10-digit mobile number (for example, 9876543210)."
+                else "That phone number looks incomplete—please speak all 10 digits clearly, digit by digit (for example, 9-8-7-6-5-4-3-2-1-0)."
             )
             return _reply(call_id, msg, db_path=db_path)
 
     if extracted_dob:
         flow_data["reg_dob"] = extracted_dob
-    elif flow_data.get("awaiting") == "dob" and not just_started:
-        msg = (
-            "Kripya sahi date of birth batayein (jaise 1995-08-20 ya 20 August 1995)."
-            if language == "hinglish"
-            else "Please share a valid date of birth (for example, 1995-08-20 or 20/08/1995)."
-        )
-        return _reply(call_id, msg, db_path=db_path)
 
-    # Check remaining required fields
+    # Check remaining required fields (Full Name & 10-digit Phone)
     if not flow_data.get("reg_name"):
         flow_data["awaiting"] = "full_name"
         update_call(call_id, active_flow="REGISTER_PATIENT", flow_data=flow_data, language=language, db_path=db_path)
@@ -1307,19 +1392,9 @@ def _handle_registration_turn(
         flow_data["awaiting"] = "phone"
         update_call(call_id, active_flow="REGISTER_PATIENT", flow_data=flow_data, language=language, db_path=db_path)
         msg = (
-            f"Shukriya {flow_data['reg_name']}. Ab apna 10-digit phone number batayein."
+            f"Shukriya {flow_data['reg_name']}. Ab apna 10-digit phone number ek-ek digit bolkar batayein (jaise 9-8-7-6-5-4-3-2-1-0)."
             if language == "hinglish"
-            else f"Thanks, {flow_data['reg_name']}. Now please share a 10-digit phone number."
-        )
-        return _reply(call_id, msg, db_path=db_path)
-
-    if not flow_data.get("reg_dob"):
-        flow_data["awaiting"] = "dob"
-        update_call(call_id, active_flow="REGISTER_PATIENT", flow_data=flow_data, language=language, db_path=db_path)
-        msg = (
-            "Dhanyawad! Kripya apni date of birth batayein (jaise 1995-08-20 ya 20/08/1995)."
-            if language == "hinglish"
-            else "Got it. Lastly, please share your date of birth (for example, 1995-08-20)."
+            else f"Thanks, {flow_data['reg_name']}. Now please share your 10-digit phone number, speaking digit by digit (for example, 9-8-7-6-5-4-3-2-1-0)."
         )
         return _reply(call_id, msg, db_path=db_path)
 
@@ -1327,7 +1402,7 @@ def _handle_registration_turn(
     patient = create_patient(
         full_name=flow_data["reg_name"],
         phone=flow_data["reg_phone"],
-        dob=flow_data["reg_dob"],
+        dob=flow_data.get("reg_dob") or "N/A",
         preferred_language=language,
         call_id=call_id,
         db_path=db_path,

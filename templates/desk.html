@@ -117,6 +117,7 @@
                 <th>Journey State</th>
                 <th>Latest Appointment</th>
                 <th>Recent Journey Audit</th>
+                <th>Actions</th>
               </tr>
             </thead>
             <tbody id="patients-table-body"></tbody>
@@ -226,6 +227,46 @@
       </div>
     </section>
   </main>
+
+  <!-- Per-Patient Notify Modal -->
+  <div id="patient-notify-modal" style="position:fixed; inset:0; background:rgba(15, 35, 25, 0.45); display:none; align-items:center; justify-content:center; z-index:100; padding:16px;">
+    <div class="card" style="width:100%; max-width:500px; box-shadow:0 20px 50px rgba(0,0,0,0.25);">
+      <div class="card-header">
+        <div>
+          <h2 id="notify-modal-title" class="card-title">Notify Patient</h2>
+          <div id="notify-modal-sub" class="meta-line">Choose an option below</div>
+        </div>
+        <button id="close-notify-modal-btn" class="btn btn-sm" type="button">Close</button>
+      </div>
+      <div class="card-body">
+        <div style="display:flex; gap:8px; margin-bottom:14px;">
+          <button id="notify-opt-text-btn" class="btn btn-primary btn-sm" type="button" style="flex:1;">1. Send a Text Notification</button>
+          <button id="notify-opt-report-btn" class="btn btn-sm" type="button" style="flex:1;">2. Completed Test Reports</button>
+        </div>
+
+        <form id="patient-text-notify-form">
+          <label for="patient-text-notify-input" class="meta-line" style="display:block; margin-bottom:6px;">
+            Enter message to send directly to this patient:
+          </label>
+          <textarea id="patient-text-notify-input" rows="3" placeholder="e.g. Due to doctor delay, your appointment is rescheduled by 30 minutes." style="width:100%; padding:8px 10px; border:1px solid var(--border); border-radius:8px; font-size:13px; margin-bottom:10px;" required></textarea>
+          <button class="btn btn-primary" type="submit" style="width:100%;">Send Text Notification</button>
+        </form>
+
+        <form id="patient-report-notify-form" class="hidden">
+          <label for="patient-report-file-input" class="meta-line" style="display:block; margin-bottom:6px;">
+            Enter report file name (sent with predefined message &amp; OTP protection):
+          </label>
+          <input id="patient-report-file-input" type="text" placeholder="e.g. Blood_Test_Report.pdf" style="width:100%; padding:8px 10px; border:1px solid var(--border); border-radius:8px; font-size:13px; margin-bottom:8px;" required />
+          <div class="meta-line" style="padding:8px 10px; background:var(--surface-muted); border-radius:8px; margin-bottom:10px;">
+            <strong>Predefined message:</strong> "Your test reports from your last appointment are ready. Verify with OTP on this screen or in chat to view and access your report file."
+          </div>
+          <button class="btn btn-primary" type="submit" style="width:100%;">Send Completed Report Notification</button>
+        </form>
+
+        <div id="notify-modal-status" class="meta-line" style="margin-top:10px;"></div>
+      </div>
+    </div>
+  </div>
 
   <script src="/static/desk.js"></script>
 </body>

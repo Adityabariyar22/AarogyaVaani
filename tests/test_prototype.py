@@ -54,19 +54,17 @@ class PrototypePRDTests(unittest.TestCase):
         self.assertIn("full name", r2["reply_text"].lower())
 
         r3 = self._send(cid, "Aarav Sharma")
-        self.assertIn("10-digit phone", r3["reply_text"].lower())
+        self.assertIn("digit by digit", r3["reply_text"].lower())
 
-        # Invalid short phone should prompt re-entry cleanly
+        # Invalid short phone should prompt digit-by-digit re-entry cleanly
         r_bad_phone = self._send(cid, "12345")
-        self.assertIn("10-digit", r_bad_phone["reply_text"].lower())
+        self.assertIn("10 digits", r_bad_phone["reply_text"].lower())
 
+        # Completing phone registers patient directly without asking for DOB
         r4 = self._send(cid, "9876543210")
-        self.assertIn("date of birth", r4["reply_text"].lower())
-
-        r5 = self._send(cid, "1995-08-20")
-        self.assertEqual(r5["call"]["patient"]["full_name"], "Aarav Sharma")
-        self.assertEqual(r5["call"]["patient"]["journey_state"], "REGISTERED")
-        self.assertIn("department", r5["reply_text"].lower())
+        self.assertEqual(r4["call"]["patient"]["full_name"], "Aarav Sharma")
+        self.assertEqual(r4["call"]["patient"]["journey_state"], "REGISTERED")
+        self.assertIn("department", r4["reply_text"].lower())
 
         r6 = self._send(cid, "Cardiology")
         self.assertEqual(r6["call"]["patient"]["journey_state"], "INTAKE_COMPLETED")
@@ -256,11 +254,10 @@ class PrototypePRDTests(unittest.TestCase):
         self.assertIn("Priya Nair", r_dup["reply_text"])
         self.assertIn("Kiran Joshi", r_dup["reply_text"])
 
-        # Supplying a fresh phone registers Kiran Joshi properly
+        # Supplying a fresh phone registers Kiran Joshi immediately without DOB
         r_phone = self._send(cid, "9811122233")
-        self.assertIn("date of birth", r_phone["reply_text"].lower())
-        r_dob = self._send(cid, "1994-04-12")
-        self.assertEqual(r_dob["call"]["patient"]["full_name"], "Kiran Joshi")
+        self.assertEqual(r_phone["call"]["patient"]["full_name"], "Kiran Joshi")
+        self.assertEqual(r_phone["call"]["patient"]["journey_state"], "REGISTERED")
 
     def test_devanagari_hindi_recognition_and_booking(self) -> None:
         call = self._start_call()
@@ -388,17 +385,14 @@ class PrototypePRDTests(unittest.TestCase):
             self.assertIn("wheelchair", r_llm["reply_text"].lower())
 
     def test_spoken_numbers_phone_patient_id_dob_and_otp(self) -> None:
-        # 1. Spoken phone, name, and spoken DOB in registration
+        # 1. Spoken digit-by-digit phone (including ASR homophones) completes registration without DOB
         call = self._start_call()
         self._send(call["id"], "new patient")
-        self._send(call["id"], "Meenakshi Rao")
-        r_phone = self._send(call["id"], "nine double eight seven six five four three two one")
-        self.assertIn("date of birth", r_phone["reply_text"].lower())
-
-        r_dob = self._send(call["id"], "15 अगस्त 1994")
-        self.assertEqual(r_dob["call"]["patient"]["full_name"], "Meenakshi Rao")
-        self.assertEqual(r_dob["call"]["patient"]["phone"], "9887654321")
-        self.assertEqual(r_dob["call"]["patient"]["dob"], "1994-08-15")
+        r_name = self._send(call["id"], "Meenakshi Rao")
+        self.assertIn("digit by digit", r_name["reply_text"].lower())
+        r_phone = self._send(call["id"], "nine ate eight seven six five for three to won")
+        self.assertEqual(r_phone["call"]["patient"]["full_name"], "Meenakshi Rao")
+        self.assertEqual(r_phone["call"]["patient"]["phone"], "9887654321")
 
         # 2. Spoken Patient ID without hyphen ("patient id 1001" / "pat 1001") + spoken OTP
         call2 = self._start_call()
@@ -412,14 +406,13 @@ class PrototypePRDTests(unittest.TestCase):
         r_otp_ok = self._send(call2["id"], spoken_otp)
         self.assertTrue(r_otp_ok["call"]["reports_otp_verified"])
 
-        # 3. Spoken ordinal/number formats for DOB & Indian comma-formatted phone
+        # 3. Indian comma-formatted phone registration without DOB
         call3 = self._start_call()
         self._send(call3["id"], "new patient")
         self._send(call3["id"], "Vikram Sen")
         r_comma_phone = self._send(call3["id"], "98,76,54,3211")
-        self.assertIn("date of birth", r_comma_phone["reply_text"].lower())
-        r_ord_dob = self._send(call3["id"], "20th August 1995")
-        self.assertEqual(r_ord_dob["call"]["patient"]["dob"], "1995-08-20")
+        self.assertEqual(r_comma_phone["call"]["patient"]["full_name"], "Vikram Sen")
+        self.assertEqual(r_comma_phone["call"]["patient"]["phone"], "9876543211")
 
     def test_explicit_hinglish_mode_forces_roman_hindi_replies(self) -> None:
         call = self._start_call(language="hinglish", patient_phone="9000000001")
@@ -440,6 +433,40 @@ class PrototypePRDTests(unittest.TestCase):
         res_lang = self.client.post(f"/api/calls/{call['id']}/language", json={"language": "en"})
         self.assertEqual(res_lang.status_code, 200)
         self.assertEqual(res_lang.get_json()["call"]["language"], "en")
+
+    def test_admin_per_patient_text_and_report_file_notifications(self) -> None:
+        # Option 1: Send custom text notification directly to patient 1
+        res_txt = self.client.post(
+            "/api/patients/1/notify-text",
+            json={"text": "Due to doctor delay, your appointment is rescheduled by 30 mins."},
+        )
+        self.assertEqual(res_txt.status_code, 201)
+        self.assertEqual(res_txt.get_json()["notification"]["kind"], "TEXT")
+
+        # Option 2: Inform about completed test reports with a file name
+        res_rep = self.client.post(
+            "/api/patients/1/notify-report",
+            json={"file_name": "Priya_Blood_Test.pdf"},
+        )
+        self.assertEqual(res_rep.status_code, 201)
+        rep_id = res_rep.get_json()["report"]["id"]
+
+        # Patient 1 sees both notifications, while download remains blocked (403) before OTP
+        c1 = self._start_call(patient_phone="9000000001")
+        msgs = [n["message"] for n in c1["notifications"]]
+        self.assertTrue(any("Due to doctor delay" in m for m in msgs))
+        self.assertTrue(any("last appointment" in m.lower() for m in msgs))
+
+        dl_blocked = self.client.get(f"/api/patients/1/reports/{rep_id}/download?call_id={c1['id']}")
+        self.assertEqual(dl_blocked.status_code, 403)
+
+        # After OTP verification, report & file download unlock
+        otp = self.client.post("/api/patients/1/otp/request", json={"call_id": c1["id"]}).get_json()["demo_otp"]
+        self.client.post("/api/patients/1/otp/verify", json={"call_id": c1["id"], "otp": otp})
+
+        dl_ok = self.client.get(f"/api/patients/1/reports/{rep_id}/download?call_id={c1['id']}")
+        self.assertEqual(dl_ok.status_code, 200)
+        self.assertIn("Priya_Blood_Test.pdf", dl_ok.get_data(as_text=True))
 
 
 if __name__ == "__main__":

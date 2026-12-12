@@ -156,6 +156,7 @@ def init_db(db_path: Path | None = None, reset: bool = False) -> None:
                 title TEXT NOT NULL,
                 department TEXT NOT NULL,
                 summary TEXT NOT NULL,
+                file_name TEXT NOT NULL DEFAULT '',
                 status TEXT NOT NULL DEFAULT 'PENDING',
                 notified INTEGER NOT NULL DEFAULT 0,
                 notified_at TEXT,
@@ -167,6 +168,8 @@ def init_db(db_path: Path | None = None, reset: bool = False) -> None:
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 patient_id INTEGER NOT NULL,
                 report_id INTEGER,
+                kind TEXT NOT NULL DEFAULT 'REPORT',
+                attachment_name TEXT NOT NULL DEFAULT '',
                 title TEXT NOT NULL,
                 message TEXT NOT NULL,
                 is_read INTEGER NOT NULL DEFAULT 0,
@@ -187,6 +190,15 @@ def init_db(db_path: Path | None = None, reset: bool = False) -> None:
             );
             """
         )
+        # Safe migrations for existing SQLite databases
+        rep_cols = {r[1] for r in conn.execute("PRAGMA table_info(reports)").fetchall()}
+        if "file_name" not in rep_cols:
+            conn.execute("ALTER TABLE reports ADD COLUMN file_name TEXT NOT NULL DEFAULT ''")
+        notif_cols = {r[1] for r in conn.execute("PRAGMA table_info(notifications)").fetchall()}
+        if "kind" not in notif_cols:
+            conn.execute("ALTER TABLE notifications ADD COLUMN kind TEXT NOT NULL DEFAULT 'REPORT'")
+        if "attachment_name" not in notif_cols:
+            conn.execute("ALTER TABLE notifications ADD COLUMN attachment_name TEXT NOT NULL DEFAULT ''")
         _seed_if_empty(conn)
         _seed_reports_if_empty(conn)
 
@@ -1172,6 +1184,160 @@ def notify_completed_report(
         return dict(updated)
 
 
+def send_patient_text_notification(
+    patient_id: int,
+    text: str,
+    *,
+    staff_name: str = "Front-Desk Supervisor",
+    db_path: Path | None = None,
+) -> dict[str, Any]:
+    msg_text = (text or "").strip()
+    if not msg_text:
+        raise ValueError("Notification text is required.")
+    now = _now_iso()
+    with db_connection(db_path) as conn:
+        patient = conn.execute("SELECT * FROM patients WHERE id = ?", (patient_id,)).fetchone()
+        if not patient:
+            raise ValueError("Patient not found.")
+        cur = conn.execute(
+            """
+            INSERT INTO notifications (patient_id, report_id, kind, attachment_name, title, message, is_read, created_at)
+            VALUES (?, NULL, 'TEXT', '', 'Hospital Update', ?, 0, ?)
+            """,
+            (patient_id, msg_text, now),
+        )
+        notif_id = int(cur.lastrowid)
+        conn.execute(
+            """
+            INSERT INTO journey_events (patient_id, call_id, from_state, to_state, summary, actor, created_at)
+            VALUES (?, NULL, ?, ?, ?, 'staff', ?)
+            """,
+            (
+                patient_id,
+                patient["journey_state"],
+                patient["journey_state"],
+                f"{staff_name} sent notification: {msg_text[:120]}",
+                now,
+            ),
+        )
+        active_calls = conn.execute(
+            "SELECT id FROM calls WHERE patient_id = ? AND status != 'ENDED'",
+            (patient_id,),
+        ).fetchall()
+        for c in active_calls:
+            conn.execute(
+                "INSERT INTO messages (call_id, sender, text, meta_json, created_at) VALUES (?, 'system', ?, ?, ?)",
+                (
+                    c["id"],
+                    f"Hospital Notification: {msg_text}",
+                    json.dumps({"notification": True, "kind": "TEXT"}),
+                    now,
+                ),
+            )
+        row = conn.execute("SELECT * FROM notifications WHERE id = ?", (notif_id,)).fetchone()
+        return dict(row)
+
+
+def send_patient_report_notification(
+    patient_id: int,
+    file_name: str,
+    *,
+    staff_name: str = "Front-Desk Supervisor",
+    db_path: Path | None = None,
+) -> dict[str, Any]:
+    clean_file = Path((file_name or "").strip()).name
+    if not clean_file:
+        raise ValueError("Report file name is required.")
+    now = _now_iso()
+    with db_connection(db_path) as conn:
+        patient = conn.execute("SELECT * FROM patients WHERE id = ?", (patient_id,)).fetchone()
+        if not patient:
+            raise ValueError("Patient not found.")
+        max_id = conn.execute("SELECT COALESCE(MAX(id), 0) FROM reports").fetchone()[0]
+        code = f"REP-{1001 + int(max_id)}"
+        summary = f"Your test reports from your last appointment are attached ({clean_file})."
+        cur_rep = conn.execute(
+            """
+            INSERT INTO reports (report_code, patient_id, title, department, summary, file_name, status, notified, notified_at, created_at)
+            VALUES (?, ?, ?, 'Lab / Diagnostics', ?, ?, 'COMPLETED', 1, ?, ?)
+            """,
+            (code, patient_id, clean_file, summary, clean_file, now, now),
+        )
+        report_id = int(cur_rep.lastrowid)
+
+        notif_msg = (
+            "Your test reports from your last appointment are ready. "
+            "Verify with OTP on this screen or in chat to view and access your report file."
+        )
+        cur_notif = conn.execute(
+            """
+            INSERT INTO notifications (patient_id, report_id, kind, attachment_name, title, message, is_read, created_at)
+            VALUES (?, ?, 'REPORT', ?, 'Completed Test Reports Available', ?, 0, ?)
+            """,
+            (patient_id, report_id, clean_file, notif_msg, now),
+        )
+        notif_id = int(cur_notif.lastrowid)
+
+        conn.execute(
+            """
+            INSERT INTO journey_events (patient_id, call_id, from_state, to_state, summary, actor, created_at)
+            VALUES (?, NULL, ?, ?, ?, 'staff', ?)
+            """,
+            (
+                patient_id,
+                patient["journey_state"],
+                patient["journey_state"],
+                f"{staff_name} sent completed test report notification ({clean_file})",
+                now,
+            ),
+        )
+        active_calls = conn.execute(
+            "SELECT id FROM calls WHERE patient_id = ? AND status != 'ENDED'",
+            (patient_id,),
+        ).fetchall()
+        for c in active_calls:
+            conn.execute(
+                "INSERT INTO messages (call_id, sender, text, meta_json, created_at) VALUES (?, 'system', ?, ?, ?)",
+                (
+                    c["id"],
+                    "Lab Notification: Your test reports from your last appointment are ready. Please verify with OTP to view.",
+                    json.dumps({"notification": True, "kind": "REPORT", "report_id": report_id}),
+                    now,
+                ),
+            )
+
+        rep_row = conn.execute(
+            """
+            SELECT r.*, p.full_name AS patient_name, p.patient_code, p.phone AS patient_phone
+            FROM reports r JOIN patients p ON p.id = r.patient_id WHERE r.id = ?
+            """,
+            (report_id,),
+        ).fetchone()
+        notif_row = conn.execute("SELECT * FROM notifications WHERE id = ?", (notif_id,)).fetchone()
+        return {"report": dict(rep_row), "notification": dict(notif_row)}
+
+
+def get_patient_report_by_id_safe(
+    patient_id: int,
+    report_id: int,
+    *,
+    call_id: str | None = None,
+    db_path: Path | None = None,
+) -> dict[str, Any] | None:
+    with db_connection(db_path) as conn:
+        if not _is_otp_verified_conn(conn, patient_id, call_id):
+            return None
+        row = conn.execute(
+            """
+            SELECT r.*, p.full_name AS patient_name, p.patient_code
+            FROM reports r JOIN patients p ON p.id = r.patient_id
+            WHERE r.id = ? AND r.patient_id = ? AND r.status = 'COMPLETED'
+            """,
+            (report_id, patient_id),
+        ).fetchone()
+        return dict(row) if row else None
+
+
 def request_report_otp(
     patient_id: int,
     *,
@@ -1372,3 +1538,209 @@ def get_dashboard_snapshot(db_path: Path | None = None) -> dict[str, Any]:
             "doctors": doctor_list,
             "reports": [dict(r) for r in reports],
         }
+
+
+def get_notifications_by_lookup(
+    identifier: str,
+    *,
+    db_path: Path | None = None,
+) -> dict[str, Any] | None:
+    """Look up a patient by patient_code (e.g. PAT-1006) or phone and return their notifications."""
+    query = (identifier or "").strip()
+    if not query:
+        return None
+    with db_connection(db_path) as conn:
+        patient = conn.execute(
+            """
+            SELECT id, patient_code, full_name, phone, journey_state
+            FROM patients
+            WHERE UPPER(patient_code) = UPPER(?) OR phone = ?
+            LIMIT 1
+            """,
+            (query, query),
+        ).fetchone()
+        if not patient:
+            return None
+        rows = conn.execute(
+            """
+            SELECT id, kind, attachment_name, title, message, is_read, created_at
+            FROM notifications
+            WHERE patient_id = ?
+            ORDER BY id DESC
+            LIMIT 25
+            """,
+            (patient["id"],),
+        ).fetchall()
+        return {
+            "patient": dict(patient),
+            "notifications": [dict(r) for r in rows],
+        }
+
+
+def delay_appointment(
+    appointment_id: int,
+    delay_text: str,
+    *,
+    staff_name: str = "Front-Desk Supervisor",
+    db_path: Path | None = None,
+) -> dict[str, Any]:
+    """Record an appointment delay, notify the patient, and log a journey event."""
+    delay_clean = (delay_text or "").strip()
+    if not delay_clean:
+        raise ValueError("Expected delay is required.")
+    now = _now_iso()
+    with db_connection(db_path) as conn:
+        apt = conn.execute(
+            """
+            SELECT a.*, d.name AS doctor_name, d.department, p.journey_state, s.slot_date, s.slot_time
+            FROM appointments a
+            JOIN doctors d ON d.id = a.doctor_id
+            JOIN patients p ON p.id = a.patient_id
+            LEFT JOIN slots s ON s.id = a.slot_id
+            WHERE a.id = ?
+            """,
+            (appointment_id,),
+        ).fetchone()
+        if not apt:
+            raise ValueError("Appointment not found.")
+
+        meta = json.dumps({
+            "appointment_id": apt["id"],
+            "booking_ref": apt["booking_ref"],
+            "doctor_id": apt["doctor_id"],
+            "doctor_name": apt["doctor_name"],
+            "slot_date": apt["slot_date"],
+            "slot_time": apt["slot_time"],
+            "delay_text": delay_clean,
+        })
+        msg = (
+            f"Your appointment {apt['booking_ref']} with {apt['doctor_name']} "
+            f"({apt['slot_date']} at {apt['slot_time']}) is delayed by {delay_clean}. "
+            f"You may wait or reschedule to another available slot."
+        )
+        cur = conn.execute(
+            """
+            INSERT INTO notifications (patient_id, report_id, kind, attachment_name, title, message, is_read, created_at)
+            VALUES (?, NULL, 'APPOINTMENT_DELAYED', ?, 'Appointment Delayed', ?, 0, ?)
+            """,
+            (apt["patient_id"], meta, msg, now),
+        )
+        conn.execute(
+            """
+            INSERT INTO journey_events (patient_id, call_id, from_state, to_state, summary, actor, created_at)
+            VALUES (?, NULL, ?, ?, ?, 'staff', ?)
+            """,
+            (
+                apt["patient_id"],
+                apt["journey_state"],
+                apt["journey_state"],
+                f"{staff_name} marked {apt['booking_ref']} delayed by {delay_clean} and notified patient",
+                now,
+            ),
+        )
+        return {
+            "notification_id": int(cur.lastrowid),
+            "appointment_id": apt["id"],
+            "booking_ref": apt["booking_ref"],
+            "delay_text": delay_clean,
+            "message": msg,
+        }
+
+
+def get_next_doctor_slots_for_appointment(
+    appointment_id: int,
+    *,
+    limit: int = 4,
+    db_path: Path | None = None,
+) -> dict[str, Any]:
+    """Return the next available slots for the same doctor as the given appointment."""
+    with db_connection(db_path) as conn:
+        apt = conn.execute(
+            """
+            SELECT a.*, d.name AS doctor_name, d.department, s.slot_date, s.slot_time
+            FROM appointments a
+            JOIN doctors d ON d.id = a.doctor_id
+            LEFT JOIN slots s ON s.id = a.slot_id
+            WHERE a.id = ?
+            """,
+            (appointment_id,),
+        ).fetchone()
+        if not apt:
+            raise ValueError("Appointment not found.")
+
+    slots = get_available_slots(doctor_id=apt["doctor_id"], db_path=db_path)
+    filtered = [
+        s for s in slots
+        if not (s["slot_date"] == apt["slot_date"] and s["slot_time"] == apt["slot_time"])
+    ]
+    return {
+        "appointment_id": apt["id"],
+        "booking_ref": apt["booking_ref"],
+        "doctor_id": apt["doctor_id"],
+        "doctor_name": apt["doctor_name"],
+        "department": apt["department"],
+        "slots": filtered[:limit],
+    }
+
+
+def patient_reschedule_delayed_appointment(
+    appointment_id: int,
+    new_date: str,
+    new_time: str,
+    *,
+    new_slot_id: int | None = None,
+    db_path: Path | None = None,
+) -> dict[str, Any]:
+    """Reschedule a delayed appointment on behalf of the patient and mark delay notifications handled."""
+    if not new_slot_id:
+        with db_connection(db_path) as conn:
+            row = conn.execute(
+                """
+                SELECT s.id
+                FROM appointments a
+                JOIN slots s ON s.doctor_id = a.doctor_id
+                WHERE a.id = ? AND s.slot_date = ? AND s.slot_time = ? AND s.is_booked = 0
+                LIMIT 1
+                """,
+                (appointment_id, new_date, new_time),
+            ).fetchone()
+            if not row:
+                raise ValueError("Selected slot is no longer available.")
+            new_slot_id = int(row["id"])
+
+    updated = reschedule_appointment(
+        appointment_id=appointment_id,
+        new_slot_id=new_slot_id,
+        actor="patient",
+        db_path=db_path,
+    )
+    now = _now_iso()
+    with db_connection(db_path) as conn:
+        conn.execute(
+            """
+            UPDATE notifications
+            SET is_read = 1, kind = 'APPOINTMENT_RESCHEDULED', title = 'Appointment Rescheduled',
+                message = ?
+            WHERE patient_id = ? AND kind = 'APPOINTMENT_DELAYED'
+            """,
+            (
+                f"You rescheduled {updated['booking_ref']} with {updated['doctor_name']} to {new_date} at {new_time}.",
+                updated["patient_id"],
+            ),
+        )
+        patient = conn.execute("SELECT journey_state FROM patients WHERE id = ?", (updated["patient_id"],)).fetchone()
+        state = patient["journey_state"] if patient else "PREPARATION_SENT"
+        conn.execute(
+            """
+            INSERT INTO journey_events (patient_id, call_id, from_state, to_state, summary, actor, created_at)
+            VALUES (?, NULL, ?, ?, ?, 'patient', ?)
+            """,
+            (
+                updated["patient_id"],
+                state,
+                state,
+                f"Patient rescheduled delayed {updated['booking_ref']} to {new_date} {new_time}",
+                now,
+            ),
+        )
+    return updated

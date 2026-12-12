@@ -34,6 +34,8 @@
   let recognitionLangOverride = null;
   let interimCaption = "";
   let micNotice = "";
+  let phoneSpeechBuffer = "";
+  let phoneFlushTimer = null;
   let isSpeaking = false;
   let isProcessing = false;
   let speechSessionId = 0;
@@ -173,7 +175,10 @@
         statusPill.textContent = "Listening";
         statusPill.classList.add("listening");
         micOrbBtn.classList.add("active");
-        voiceCaption.textContent = interimCaption || micNotice || "Listening... speak naturally in English or Hinglish";
+        const defaultListenMsg = expectingPhoneInput()
+          ? "Listening for 10-digit phone number — speak digit by digit..."
+          : "Listening... speak naturally in English or Hinglish";
+        voiceCaption.textContent = interimCaption || micNotice || defaultListenMsg;
       } else {
         statusPill.textContent = "Mic Ready";
         micOrbBtn.classList.add("active");
@@ -202,7 +207,57 @@
     }
   }
 
+  function expectingPhoneInput() {
+    if (!currentCall || currentCall.status === "ENDED") return false;
+    const awaiting = currentCall.flow_data && currentCall.flow_data.awaiting;
+    return awaiting === "phone" || currentCall.active_flow === "IDENTIFY_RETURNING";
+  }
+
+  function countSpokenDigits(text) {
+    const wordMap = {
+      zero: "0", oh: "0", o: "0", shunya: "0", sunya: "0",
+      one: "1", ek: "1", won: "1",
+      two: "2", do: "2", to: "2", too: "2", tu: "2",
+      three: "3", teen: "3", tree: "3", tin: "3",
+      four: "4", char: "4", chaar: "4", for: "4",
+      five: "5", paanch: "5", panch: "5",
+      six: "6", chhe: "6", che: "6",
+      seven: "7", saat: "7",
+      eight: "8", aath: "8", ath: "8", ate: "8",
+      nine: "9", nau: "9",
+    };
+    const tokens = String(text || "").toLowerCase().split(/\s+/);
+    let count = 0;
+    for (let i = 0; i < tokens.length; i++) {
+      const tok = tokens[i].replace(/[^a-z0-9]/g, "");
+      if (!tok) continue;
+      if (tok === "double" && i + 1 < tokens.length) {
+        const nxt = tokens[i + 1].replace(/[^a-z0-9]/g, "");
+        if (/^\d$/.test(nxt) || wordMap[nxt]) { count += 2; i++; continue; }
+      }
+      if (tok === "triple" && i + 1 < tokens.length) {
+        const nxt = tokens[i + 1].replace(/[^a-z0-9]/g, "");
+        if (/^\d$/.test(nxt) || wordMap[nxt]) { count += 3; i++; continue; }
+      }
+      if (/^\d+$/.test(tok)) count += tok.length;
+      else if (wordMap[tok]) count += 1;
+    }
+    return count;
+  }
+
+  function clearPhoneBuffer() {
+    phoneSpeechBuffer = "";
+    if (phoneFlushTimer) {
+      clearTimeout(phoneFlushTimer);
+      phoneFlushTimer = null;
+    }
+  }
+
   function clearRecognitionTimers() {
+    if (phoneFlushTimer) {
+      clearTimeout(phoneFlushTimer);
+      phoneFlushTimer = null;
+    }
     if (recognitionRestartTimer) {
       clearTimeout(recognitionRestartTimer);
       recognitionRestartTimer = null;
@@ -224,6 +279,7 @@
     if (!isSpeaking) return;
     isSpeaking = false;
     setStatusUI();
+    console.log("[Mic/STT] AI finished speaking; resuming recognition");
     ensureRecognitionState(280);
   }
 
@@ -245,6 +301,9 @@
     if (pendingTeardownTimer) {
       clearTimeout(pendingTeardownTimer);
       pendingTeardownTimer = null;
+    }
+    if (canRecognizeNow() && !recognition && !recognitionActive && !recognitionRestartTimer) {
+      scheduleRecognitionRestart(120);
     }
   }
 
@@ -320,6 +379,20 @@
       startRecognition();
     }, delayMs);
   }
+
+  // Liveness watchdog: guarantees mic never stays silently dead when it should be listening
+  setInterval(() => {
+    if (
+      canRecognizeNow() &&
+      !recognition &&
+      !recognitionActive &&
+      !recognitionRestartTimer &&
+      !pendingTeardownRec
+    ) {
+      console.log("[Mic/STT] Liveness watchdog: restarting idle recognizer");
+      startRecognition();
+    }
+  }, 2000);
 
   function splitSpeechChunks(text) {
     const clean = text.replace(/\n+/g, ". ").replace(/\s+/g, " ").trim();
@@ -592,7 +665,7 @@
     const rec = new SpeechRec();
     rec.lang = getDesiredSpeechLang();
     rec.interimResults = true;
-    rec.continuous = false;
+    rec.continuous = expectingPhoneInput();
     recognition = rec;
 
     recognitionStartWatchdog = setTimeout(() => {
@@ -605,6 +678,7 @@
     let stableResetTimer = null;
     rec.onstart = () => {
       if (recognition !== rec) return;
+      console.log("[Mic/STT] Recognition started (lang=" + rec.lang + ", continuous=" + rec.continuous + ")");
       if (recognitionStartWatchdog) {
         clearTimeout(recognitionStartWatchdog);
         recognitionStartWatchdog = null;
@@ -651,7 +725,13 @@
       }
       const cleanInterim = devanagariToHinglish(interimTranscript.trim());
       if (cleanInterim) {
-        interimCaption = `Heard: "${cleanInterim}"`;
+        if (expectingPhoneInput() && phoneSpeechBuffer) {
+          const preview = `${phoneSpeechBuffer} ${cleanInterim}`.trim();
+          const cnt = countSpokenDigits(preview);
+          interimCaption = `Heard digits: "${preview}" (${Math.min(10, cnt)}/10)`;
+        } else {
+          interimCaption = `Heard: "${cleanInterim}"`;
+        }
         setStatusUI();
         if (isSpeaking && bargeinToggle.checked) {
           stopSpeaking();
@@ -659,11 +739,31 @@
       }
       const cleanFinal = devanagariToHinglish(finalTranscript.trim());
       if (cleanFinal) {
-        if (stableResetTimer) clearTimeout(stableResetTimer);
-        interimCaption = "";
-        if (isSpeaking) stopSpeaking();
-        detachRecognition(true);
-        sendMessage(cleanFinal);
+        if (expectingPhoneInput() && (countSpokenDigits(cleanFinal) > 0 || phoneSpeechBuffer)) {
+          phoneSpeechBuffer = `${phoneSpeechBuffer} ${cleanFinal}`.trim();
+          const totalDigits = countSpokenDigits(phoneSpeechBuffer);
+          interimCaption = `Heard digits: "${phoneSpeechBuffer}" (${Math.min(10, totalDigits)}/10)`;
+          setStatusUI();
+          if (phoneFlushTimer) clearTimeout(phoneFlushTimer);
+          const flushDelay = totalDigits >= 10 ? 350 : 2100;
+          phoneFlushTimer = setTimeout(() => {
+            phoneFlushTimer = null;
+            const payload = phoneSpeechBuffer.trim();
+            clearPhoneBuffer();
+            if (stableResetTimer) clearTimeout(stableResetTimer);
+            interimCaption = "";
+            if (isSpeaking) stopSpeaking();
+            detachRecognition(true);
+            if (payload) sendMessage(payload);
+          }, flushDelay);
+        } else {
+          clearPhoneBuffer();
+          if (stableResetTimer) clearTimeout(stableResetTimer);
+          interimCaption = "";
+          if (isSpeaking) stopSpeaking();
+          detachRecognition(true);
+          sendMessage(cleanFinal);
+        }
       }
     };
 
@@ -681,6 +781,7 @@
       interimCaption = "";
 
       const err = ev && ev.error ? ev.error : "unknown";
+      console.warn("[Mic/STT] Recognition error:", err);
       if (err === "not-allowed" || err === "service-not-allowed") {
         micEnabled = false;
         toggleMicBtn.textContent = "Enable Mic";
@@ -728,6 +829,7 @@
 
     rec.onend = () => {
       if (recognition !== rec) return;
+      console.log("[Mic/STT] Recognition ended (canRecognizeNow=" + canRecognizeNow() + ")");
       if (stableResetTimer) {
         clearTimeout(stableResetTimer);
         stableResetTimer = null;
@@ -754,7 +856,8 @@
 
     try {
       rec.start();
-    } catch (_) {
+    } catch (e) {
+      console.warn("[Mic/STT] rec.start() threw:", e && e.message ? e.message : e);
       if (recognitionStartWatchdog) {
         clearTimeout(recognitionStartWatchdog);
         recognitionStartWatchdog = null;
@@ -786,6 +889,7 @@
     recognitionErrorCount = 0;
     micNotice = "";
     interimCaption = "";
+    clearPhoneBuffer();
     toggleMicBtn.textContent = "Enable Mic";
     detachRecognition();
     setStatusUI();
@@ -863,7 +967,7 @@
       patientCodeTag.className = "tag REGISTERED";
       patientSummary.innerHTML = `
         <h4>${escapeHtml(p.full_name)}</h4>
-        <div class="meta-line">Phone: ${escapeHtml(p.phone)} • DOB: ${escapeHtml(p.dob)}</div>
+        <div class="meta-line">Phone: ${escapeHtml(p.phone)}${p.dob && p.dob !== "N/A" ? ` • DOB: ${escapeHtml(p.dob)}` : ""}</div>
         <div class="meta-line">Current State: <strong>${escapeHtml(p.journey_state)}</strong></div>
       `;
     } else {
@@ -952,10 +1056,14 @@
               html += `<div class="meta-line">No completed reports available yet.</div>`;
             } else {
               reports.forEach((r) => {
+                const fileBadge = r.file_name
+                  ? `<div style="margin-top:4px;"><a class="btn btn-sm" href="/api/patients/${p.id}/reports/${r.id}/download?call_id=${encodeURIComponent(call.id)}" download="${escapeHtml(r.file_name)}">Download ${escapeHtml(r.file_name)}</a></div>`
+                  : "";
                 html += `
                   <div style="padding:8px; border-radius:8px; background:#f0fdf4; border:1px solid #bbf7d0; margin-top:6px; font-size:12px;">
                     <strong>${escapeHtml(r.report_code)} — ${escapeHtml(r.title)}</strong> (${escapeHtml(r.department)})<br/>
                     <span>${escapeHtml(r.summary)}</span>
+                    ${fileBadge}
                   </div>
                 `;
               });
@@ -1231,7 +1339,7 @@
 
   // 3 Predefined Demo Journey buttons
   document.getElementById("demo-j1-btn").addEventListener("click", () => {
-    startNewCall(null, "Hi, I am a new patient. My name is Aarav Sharma, phone 9876543210, DOB 1995-08-20, and I want to book Cardiology.");
+    startNewCall(null, "Hi, I am a new patient. My name is Aarav Sharma, phone 9876543210, and I want to book Cardiology.");
   });
 
   document.getElementById("demo-j2-btn").addEventListener("click", () => {

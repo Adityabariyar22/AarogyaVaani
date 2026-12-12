@@ -11,7 +11,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from flask import Flask, jsonify, render_template, request
+from flask import Flask, Response, jsonify, render_template, request
 
 from assistant import process_patient_message
 from database import (
@@ -23,18 +23,25 @@ from database import (
     create_call,
     create_patient,
     create_report,
+    delay_appointment,
     find_patient,
     get_available_slots,
     get_call_detail,
     get_dashboard_snapshot,
+    get_next_doctor_slots_for_appointment,
+    get_notifications_by_lookup,
     get_patient_appointments,
+    get_patient_report_by_id_safe,
     get_patient_reports_safe,
     init_db,
     list_doctors,
     list_reports,
     notify_completed_report,
+    patient_reschedule_delayed_appointment,
     request_report_otp,
     reschedule_appointment,
+    send_patient_report_notification,
+    send_patient_text_notification,
     update_call,
     update_patient_journey,
     verify_report_otp,
@@ -295,11 +302,11 @@ def create_app(db_path: Path | None = None, reset_db: bool = False) -> Flask:
         payload = request.get_json(silent=True) or {}
         full_name = (payload.get("full_name") or "").strip()
         phone = (payload.get("phone") or "").strip()
-        dob = (payload.get("dob") or "").strip()
+        dob = (payload.get("dob") or "N/A").strip() or "N/A"
         lang = (payload.get("preferred_language") or "auto").strip()
         digits = "".join(ch for ch in phone if ch.isdigit())
-        if not full_name or len(digits) != 10 or not dob:
-            return jsonify({"error": "full_name, 10-digit phone, and dob are required"}), 400
+        if not full_name or len(digits) != 10:
+            return jsonify({"error": "full_name and 10-digit phone are required"}), 400
         patient = create_patient(
             full_name=full_name,
             phone=digits,
@@ -442,6 +449,114 @@ def create_app(db_path: Path | None = None, reset_db: bool = False) -> Flask:
         safe_data = get_patient_reports_safe(patient_id, call_id=call_id, db_path=_db())
         call = get_call_detail(call_id, db_path=_db()) if call_id else None
         return jsonify({**safe_data, "call": call})
+
+    @app.get("/api/notifications/lookup")
+    def api_lookup_notifications():
+        query = (request.args.get("q") or "").strip()
+        if not query:
+            return jsonify({"error": "Enter a Phone Number or Patient ID (e.g., PAT-1006)."}), 400
+        result = get_notifications_by_lookup(query, db_path=_db())
+        if not result:
+            return jsonify({"error": "No patient found for that Phone Number or Patient ID."}), 404
+        return jsonify(result)
+
+    @app.post("/api/appointments/<int:appointment_id>/delay")
+    def api_delay_appointment(appointment_id: int):
+        payload = request.get_json(silent=True) or {}
+        delay_text = (payload.get("delay_text") or "").strip()
+        staff_name = (payload.get("staff_name") or "Front-Desk Supervisor").strip()
+        if not delay_text:
+            return jsonify({"error": "Expected delay is required."}), 400
+        try:
+            res = delay_appointment(appointment_id, delay_text, staff_name=staff_name, db_path=_db())
+            return jsonify(res), 201
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 404
+
+    @app.get("/api/appointments/<int:appointment_id>/next-slots")
+    def api_next_slots_for_appointment(appointment_id: int):
+        try:
+            res = get_next_doctor_slots_for_appointment(appointment_id, limit=4, db_path=_db())
+            return jsonify(res)
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 404
+
+    @app.post("/api/appointments/<int:appointment_id>/patient-reschedule")
+    def api_patient_reschedule_appointment(appointment_id: int):
+        payload = request.get_json(silent=True) or {}
+        new_date = (payload.get("slot_date") or "").strip()
+        new_time = (payload.get("slot_time") or "").strip()
+        slot_id = payload.get("slot_id")
+        if not new_date or not new_time:
+            return jsonify({"error": "slot_date and slot_time are required."}), 400
+        try:
+            updated = patient_reschedule_delayed_appointment(
+                appointment_id,
+                new_date,
+                new_time,
+                new_slot_id=int(slot_id) if slot_id else None,
+                db_path=_db(),
+            )
+            return jsonify({"appointment": updated})
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+
+    @app.post("/api/patients/<int:patient_id>/notify-text")
+    def api_notify_patient_text(patient_id: int):
+        payload = request.get_json(silent=True) or {}
+        text = (payload.get("text") or "").strip()
+        staff_name = (payload.get("staff_name") or "Front-Desk Supervisor").strip()
+        if not text:
+            return jsonify({"error": "Notification text is required"}), 400
+        try:
+            notif = send_patient_text_notification(
+                patient_id,
+                text,
+                staff_name=staff_name,
+                db_path=_db(),
+            )
+            return jsonify({"notification": notif}), 201
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 404
+
+    @app.post("/api/patients/<int:patient_id>/notify-report")
+    def api_notify_patient_report(patient_id: int):
+        payload = request.get_json(silent=True) or {}
+        file_name = (payload.get("file_name") or "").strip()
+        staff_name = (payload.get("staff_name") or "Front-Desk Supervisor").strip()
+        if not file_name:
+            return jsonify({"error": "Report file name is required"}), 400
+        try:
+            result = send_patient_report_notification(
+                patient_id,
+                file_name,
+                staff_name=staff_name,
+                db_path=_db(),
+            )
+            return jsonify(result), 201
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 404
+
+    @app.get("/api/patients/<int:patient_id>/reports/<int:report_id>/download")
+    def api_download_patient_report(patient_id: int, report_id: int):
+        call_id = request.args.get("call_id")
+        rep = get_patient_report_by_id_safe(patient_id, report_id, call_id=call_id, db_path=_db())
+        if not rep:
+            return jsonify({"error": "OTP verification required or report not found."}), 403
+        download_name = rep.get("file_name") or f"{rep['report_code']}.txt"
+        body = (
+            f"ArogyaVaani Hospital — Verified Patient Report\n"
+            f"Patient: {rep['patient_name']} ({rep['patient_code']})\n"
+            f"Report Code: {rep['report_code']}\n"
+            f"File: {download_name}\n"
+            f"Department: {rep['department']}\n"
+            f"Summary: {rep['summary']}\n"
+        )
+        return Response(
+            body,
+            mimetype="text/plain; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="{download_name}"'},
+        )
 
     @app.get("/api/patients/<int:patient_id>/reports")
     def api_get_patient_reports(patient_id: int):

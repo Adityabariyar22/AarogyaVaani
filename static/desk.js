@@ -35,6 +35,18 @@
   const reportDeptSelect = document.getElementById("report-dept-select");
   const reportTitleInput = document.getElementById("report-title-input");
   const reportSummaryInput = document.getElementById("report-summary-input");
+  const patientNotifyModal = document.getElementById("patient-notify-modal");
+  const notifyModalTitle = document.getElementById("notify-modal-title");
+  const notifyModalSub = document.getElementById("notify-modal-sub");
+  const closeNotifyModalBtn = document.getElementById("close-notify-modal-btn");
+  const notifyOptTextBtn = document.getElementById("notify-opt-text-btn");
+  const notifyOptReportBtn = document.getElementById("notify-opt-report-btn");
+  const patientTextNotifyForm = document.getElementById("patient-text-notify-form");
+  const patientTextNotifyInput = document.getElementById("patient-text-notify-input");
+  const patientReportNotifyForm = document.getElementById("patient-report-notify-form");
+  const patientReportFileInput = document.getElementById("patient-report-file-input");
+  const notifyModalStatus = document.getElementById("notify-modal-status");
+  let notifyTargetPatientId = null;
 
   function esc(str) {
     return String(str || "")
@@ -192,14 +204,64 @@
         <td><strong>${esc(p.patient_code)}</strong></td>
         <td>
           <strong>${esc(p.full_name)}</strong><br/>
-          <span class="meta-line">${esc(p.phone)} • DOB ${esc(p.dob)}</span>
+          <span class="meta-line">${esc(p.phone)}${p.dob && p.dob !== "N/A" ? ` • DOB ${esc(p.dob)}` : ""}</span>
         </td>
         <td><span class="tag ${esc(p.journey_state)}">${esc(p.journey_state)}</span></td>
         <td>${esc(aptText)}</td>
         <td class="meta-line">${esc(evText)}</td>
+        <td>
+          <button class="btn btn-primary btn-sm patient-notify-btn" data-id="${p.id}" data-name="${esc(p.full_name)}" data-code="${esc(p.patient_code)}" data-phone="${esc(p.phone)}" type="button">
+            Notify
+          </button>
+        </td>
       `;
       patientsTableBody.appendChild(tr);
     });
+
+    document.querySelectorAll(".patient-notify-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        openPatientNotifyModal({
+          id: Number(btn.getAttribute("data-id")),
+          name: btn.getAttribute("data-name"),
+          code: btn.getAttribute("data-code"),
+          phone: btn.getAttribute("data-phone"),
+        });
+      });
+    });
+  }
+
+  function setNotifyMode(mode) {
+    if (!patientTextNotifyForm || !patientReportNotifyForm) return;
+    if (mode === "text") {
+      patientTextNotifyForm.classList.remove("hidden");
+      patientReportNotifyForm.classList.add("hidden");
+      notifyOptTextBtn.classList.add("btn-primary");
+      notifyOptReportBtn.classList.remove("btn-primary");
+    } else {
+      patientTextNotifyForm.classList.add("hidden");
+      patientReportNotifyForm.classList.remove("hidden");
+      notifyOptTextBtn.classList.remove("btn-primary");
+      notifyOptReportBtn.classList.add("btn-primary");
+    }
+    notifyModalStatus.textContent = "";
+  }
+
+  function openPatientNotifyModal(patient) {
+    if (!patientNotifyModal) return;
+    notifyTargetPatientId = patient.id;
+    notifyModalTitle.textContent = `Notify ${patient.name}`;
+    notifyModalSub.textContent = `${patient.code} • ${patient.phone}`;
+    patientTextNotifyInput.value = "";
+    patientReportFileInput.value = "";
+    notifyModalStatus.textContent = "";
+    setNotifyMode("text");
+    patientNotifyModal.style.display = "flex";
+  }
+
+  function closePatientNotifyModal() {
+    if (!patientNotifyModal) return;
+    notifyTargetPatientId = null;
+    patientNotifyModal.style.display = "none";
   }
 
   function renderAppointments(appointments, doctors) {
@@ -230,6 +292,7 @@
         <td>
           ${canAct ? `
             <button class="btn btn-sm complete-apt-btn" data-id="${a.id}">Complete Visit</button>
+            <button class="btn btn-sm delay-apt-btn" data-id="${a.id}" data-ref="${esc(a.booking_ref)}">Delay</button>
             <button class="btn btn-sm btn-danger-outline cancel-apt-btn" data-id="${a.id}">Cancel</button>
           ` : `<span class="meta-line">—</span>`}
         </td>
@@ -249,6 +312,26 @@
       btn.addEventListener("click", async () => {
         const id = btn.getAttribute("data-id");
         await fetch(`/api/appointments/${id}/cancel`, { method: "POST" });
+        refreshDashboard();
+      });
+    });
+
+    document.querySelectorAll(".delay-apt-btn").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const id = btn.getAttribute("data-id");
+        const ref = btn.getAttribute("data-ref") || "this appointment";
+        const delayText = window.prompt(`Enter expected delay for ${ref} (e.g., "30 minutes" or "1 hour"):`);
+        if (!delayText || !delayText.trim()) return;
+        const res = await fetch(`/api/appointments/${id}/delay`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ delay_text: delayText.trim() }),
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          alert(err.error || "Failed to send delay notification.");
+          return;
+        }
         refreshDashboard();
       });
     });
@@ -445,6 +528,63 @@
       reportTitleInput.value = "";
       reportSummaryInput.value = "";
       await refreshDashboard();
+    });
+  }
+
+  if (closeNotifyModalBtn) {
+    closeNotifyModalBtn.addEventListener("click", closePatientNotifyModal);
+  }
+  if (patientNotifyModal) {
+    patientNotifyModal.addEventListener("click", (e) => {
+      if (e.target === patientNotifyModal) closePatientNotifyModal();
+    });
+  }
+  if (notifyOptTextBtn) {
+    notifyOptTextBtn.addEventListener("click", () => setNotifyMode("text"));
+  }
+  if (notifyOptReportBtn) {
+    notifyOptReportBtn.addEventListener("click", () => setNotifyMode("report"));
+  }
+  if (patientTextNotifyForm) {
+    patientTextNotifyForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const text = patientTextNotifyInput.value.trim();
+      if (!notifyTargetPatientId || !text) return;
+      const res = await fetch(`/api/patients/${notifyTargetPatientId}/notify-text`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text, staff_name: "Front-Desk Supervisor" }),
+      });
+      if (res.ok) {
+        notifyModalStatus.style.color = "var(--primary)";
+        notifyModalStatus.textContent = "Text notification sent to patient!";
+        patientTextNotifyInput.value = "";
+        await refreshDashboard();
+      } else {
+        notifyModalStatus.style.color = "var(--danger)";
+        notifyModalStatus.textContent = "Failed to send notification.";
+      }
+    });
+  }
+  if (patientReportNotifyForm) {
+    patientReportNotifyForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const fileName = patientReportFileInput.value.trim();
+      if (!notifyTargetPatientId || !fileName) return;
+      const res = await fetch(`/api/patients/${notifyTargetPatientId}/notify-report`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ file_name: fileName, staff_name: "Front-Desk Supervisor" }),
+      });
+      if (res.ok) {
+        notifyModalStatus.style.color = "var(--primary)";
+        notifyModalStatus.textContent = `Report notification sent for "${fileName}"!`;
+        patientReportFileInput.value = "";
+        await refreshDashboard();
+      } else {
+        notifyModalStatus.style.color = "var(--danger)";
+        notifyModalStatus.textContent = "Failed to send report notification.";
+      }
     });
   }
 

@@ -158,6 +158,28 @@
           </div>
 
           <div style="font-size:12px; font-weight:700; margin-top:16px; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.03em;">
+            View Notifications
+          </div>
+          <div style="display:flex; gap:8px; margin-top:8px;">
+            <input
+              id="notif-lookup-input"
+              type="text"
+              placeholder="Phone or Patient ID (e.g. PAT-1006)"
+              style="flex:1; padding:8px 10px; border:1px solid var(--border, #d8dee4); border-radius:8px; font-size:13px;"
+            />
+            <button
+              id="notif-lookup-btn"
+              type="button"
+              style="padding:8px 14px; border:none; border-radius:8px; background:#0f5132; color:#fff; font-weight:600; font-size:13px; cursor:pointer;"
+            >
+              Check
+            </button>
+          </div>
+          <div id="notif-lookup-results" class="patient-summary" style="margin-top:10px; margin-bottom:0;">
+            <div class="meta-line">Enter your Phone Number or Patient ID to view notifications from the desk.</div>
+          </div>
+
+          <div style="font-size:12px; font-weight:700; margin-top:16px; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.03em;">
             Journey Audit Timeline
           </div>
           <div id="journey-timeline" class="timeline-list">
@@ -169,5 +191,129 @@
   </main>
 
   <script src="/static/patient.js"></script>
+  <script>
+    (function () {
+      const input = document.getElementById("notif-lookup-input");
+      const btn = document.getElementById("notif-lookup-btn");
+      const results = document.getElementById("notif-lookup-results");
+      if (!input || !btn || !results) return;
+
+      let activeQuery = "";
+      let pollTimer = null;
+
+      function esc(str) {
+        return String(str || "")
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;");
+      }
+
+      async function fetchNotifications(query) {
+        if (!query) return;
+        try {
+          const res = await fetch(`/api/notifications/lookup?q=${encodeURIComponent(query)}`);
+          const data = await res.json();
+          if (!res.ok) {
+            results.innerHTML = `<div class="meta-line" style="color:#b42318;">${esc(data.error || "Not found")}</div>`;
+            return;
+          }
+          const p = data.patient;
+          const items = data.notifications || [];
+          const header = `<div style="font-size:12px; font-weight:700; margin-bottom:6px;">${esc(p.full_name)} (${esc(p.patient_code)})</div>`;
+          if (!items.length) {
+            results.innerHTML = header + `<div class="meta-line">No notifications yet.</div>`;
+            return;
+          }
+          results.innerHTML =
+            header +
+            items
+              .map((n) => {
+                let meta = null;
+                if (n.kind === "APPOINTMENT_DELAYED" && n.attachment_name) {
+                  try {
+                    meta = JSON.parse(n.attachment_name);
+                  } catch (e) {}
+                }
+                const rescheduleUi =
+                  meta && meta.appointment_id
+                    ? `<div style="margin-top:8px;">
+                         <button type="button" class="reschedule-delay-btn" data-apt-id="${meta.appointment_id}" style="padding:6px 12px; border:none; border-radius:6px; background:#0f5132; color:#fff; font-size:12px; font-weight:600; cursor:pointer;">Reschedule Appointment</button>
+                         <div class="reschedule-slots-box" id="slots-box-${meta.appointment_id}" style="margin-top:8px;"></div>
+                       </div>`
+                    : "";
+                return `
+                  <div style="padding:8px 10px; border:1px solid #e2e8f0; border-radius:8px; margin-top:6px; background:#f8fafc;">
+                    <div style="font-size:12px; font-weight:700;">${esc(n.title || "Hospital Update")}</div>
+                    <div style="font-size:13px; margin-top:2px;">${esc(n.message)}</div>
+                    <div class="meta-line" style="margin-top:4px; font-size:11px;">${esc(n.created_at)}</div>
+                    ${rescheduleUi}
+                  </div>
+                `;
+              })
+              .join("");
+
+          results.querySelectorAll(".reschedule-delay-btn").forEach((rBtn) => {
+            rBtn.addEventListener("click", async () => {
+              const aptId = rBtn.getAttribute("data-apt-id");
+              const box = document.getElementById(`slots-box-${aptId}`);
+              if (!box) return;
+              box.innerHTML = `<div class="meta-line">Loading next 4 available slots...</div>`;
+              const sRes = await fetch(`/api/appointments/${aptId}/next-slots`);
+              const sData = await sRes.json();
+              if (!sRes.ok || !sData.slots || !sData.slots.length) {
+                box.innerHTML = `<div class="meta-line" style="color:#b42318;">No upcoming slots available for this doctor.</div>`;
+                return;
+              }
+              box.innerHTML =
+                `<div style="font-size:12px; font-weight:600; margin-bottom:6px;">Select a new slot with ${esc(sData.doctor_name)}:</div>` +
+                sData.slots
+                  .map(
+                    (s) =>
+                      `<button type="button" class="pick-slot-btn" data-slot-id="${s.slot_id}" data-date="${esc(s.slot_date)}" data-time="${esc(s.slot_time)}" style="display:inline-block; margin:3px 4px 3px 0; padding:6px 10px; border:1px solid #0f5132; border-radius:6px; background:#fff; color:#0f5132; font-size:12px; font-weight:600; cursor:pointer;">${esc(s.slot_date)} • ${esc(s.slot_time)}</button>`
+                  )
+                  .join("");
+
+              box.querySelectorAll(".pick-slot-btn").forEach((slotBtn) => {
+                slotBtn.addEventListener("click", async () => {
+                  const slotId = slotBtn.getAttribute("data-slot-id");
+                  const slotDate = slotBtn.getAttribute("data-date");
+                  const slotTime = slotBtn.getAttribute("data-time");
+                  if (!window.confirm(`Confirm rescheduling to ${slotDate} at ${slotTime}?`)) return;
+                  const pRes = await fetch(`/api/appointments/${aptId}/patient-reschedule`, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ slot_id: Number(slotId), slot_date: slotDate, slot_time: slotTime }),
+                  });
+                  if (!pRes.ok) {
+                    const err = await pRes.json().catch(() => ({}));
+                    alert(err.error || "Could not reschedule appointment.");
+                    return;
+                  }
+                  fetchNotifications(activeQuery);
+                });
+              });
+            });
+          });
+        } catch (err) {
+          results.innerHTML = `<div class="meta-line" style="color:#b42318;">Failed to load notifications.</div>`;
+        }
+      }
+
+      function startLookup() {
+        const q = input.value.trim();
+        if (!q) return;
+        activeQuery = q;
+        fetchNotifications(activeQuery);
+        if (pollTimer) clearInterval(pollTimer);
+        pollTimer = setInterval(() => fetchNotifications(activeQuery), 5000);
+      }
+
+      btn.addEventListener("click", startLookup);
+      input.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") startLookup();
+      });
+    })();
+  </script>
 </body>
 </html>
