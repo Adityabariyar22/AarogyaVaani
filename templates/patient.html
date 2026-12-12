@@ -7,6 +7,10 @@
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
+  <div class="utility-bar">
+    <div>Emergency Helpline: <strong>+91-1800-102-9911</strong> • 24/7 Trauma &amp; Reception</div>
+    <div>ArogyaVaani Multispecialty Hospital • Bengaluru, India</div>
+  </div>
   <header class="topbar">
     <div class="brand">
       <div class="brand-mark">+</div>
@@ -25,6 +29,17 @@
   </header>
 
   <main class="page-shell">
+    <section class="saas-hero-banner">
+      <div>
+        <div class="saas-hero-badge">+ Trusted Digital Healthcare</div>
+        <h1 class="saas-hero-title">Most trusted health partner for life.</h1>
+        <p class="saas-hero-sub">Book appointments, check lab reports, and speak with our AI Voice Receptionist in English or Hinglish.</p>
+      </div>
+      <div class="saas-hero-meta">
+        <div class="saas-stat-chip"><strong>24/7 AI Desk</strong>Instant Triage &amp; Booking</div>
+        <div class="saas-stat-chip"><strong>6 Specialists</strong>Cardiology, Ortho &amp; More</div>
+      </div>
+    </section>
     <div class="patient-grid">
       <!-- Left Column: Voice Studio & Demo Journeys -->
       <section>
@@ -220,6 +235,66 @@
           }
           const p = data.patient;
           const items = data.notifications || [];
+          const reportsPanel = document.getElementById("reports-panel");
+          if (reportsPanel && reportsPanel.textContent.includes("Identify yourself")) {
+            reportsPanel.innerHTML = `
+              <div style="font-size:12px; font-weight:700; margin-bottom:6px;">${esc(p.full_name)} (${esc(p.patient_code)})</div>
+              <button type="button" id="lookup-request-otp-btn" class="btn btn-sm" style="background:#0f2942; color:#fff; border:none; padding:6px 12px; border-radius:6px; font-size:12px; font-weight:600; cursor:pointer;">Verify OTP to View Reports</button>
+              <div id="lookup-otp-box" style="margin-top:8px;"></div>
+            `;
+            const reqBtn = document.getElementById("lookup-request-otp-btn");
+            const otpBox = document.getElementById("lookup-otp-box");
+            if (reqBtn && otpBox) {
+              reqBtn.addEventListener("click", async () => {
+                otpBox.innerHTML = `<div class="meta-line">Sending OTP...</div>`;
+                const r = await fetch(`/api/patients/${p.id}/otp/request`, {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({}),
+                });
+                const d = await r.json();
+                if (!r.ok) {
+                  otpBox.innerHTML = `<div class="meta-line" style="color:#b42318;">${esc(d.error || "Could not send OTP.")}</div>`;
+                  return;
+                }
+                const demoHint = d.demo_otp ? ` (Demo OTP: <strong>${esc(d.demo_otp)}</strong>)` : "";
+                otpBox.innerHTML = `
+                  <div class="meta-line" style="margin-bottom:6px;">Enter 6-digit OTP${demoHint}</div>
+                  <div style="display:flex; gap:6px;">
+                    <input id="lookup-otp-input" type="text" placeholder="6-digit OTP" style="flex:1; padding:6px 8px; border:1px solid #cbd5e1; border-radius:6px; font-size:12px;" />
+                    <button type="button" id="lookup-verify-otp-btn" style="padding:6px 10px; border:none; border-radius:6px; background:#0d9488; color:#fff; font-size:12px; font-weight:600; cursor:pointer;">Verify</button>
+                  </div>
+                  <div id="lookup-otp-status" style="margin-top:6px;"></div>
+                `;
+                document.getElementById("lookup-verify-otp-btn").addEventListener("click", async () => {
+                  const otp = document.getElementById("lookup-otp-input").value.trim();
+                  const statusEl = document.getElementById("lookup-otp-status");
+                  const vr = await fetch(`/api/patients/${p.id}/otp/verify`, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ otp }),
+                  });
+                  const vd = await vr.json();
+                  if (!vr.ok) {
+                    statusEl.innerHTML = `<div class="meta-line" style="color:#b42318;">${esc(vd.error || "Invalid OTP.")}</div>`;
+                    return;
+                  }
+                  const reps = vd.reports || [];
+                  statusEl.innerHTML = reps.length
+                    ? reps.map((rep) => `
+                        <div style="padding:8px 10px; border:1px solid #dbe6f2; border-radius:8px; margin-top:6px; font-size:12px; background:#fff;">
+                          <div style="display:flex; justify-content:space-between; align-items:center;">
+                            <strong>${esc(rep.report_code)}: ${esc(rep.title)}</strong>
+                            <a href="/api/patients/${p.id}/reports/${rep.id}/download" target="_blank" style="color:#0d9488; font-weight:600; text-decoration:underline;">Download</a>
+                          </div>
+                          <div style="margin-top:4px; color:#334155;">${esc(rep.summary || "Report completed.")}</div>
+                        </div>
+                      `).join("")
+                    : `<div class="meta-line">OTP verified. No reports found.</div>`;
+                });
+              });
+            }
+          }
           const header = `<div style="font-size:12px; font-weight:700; margin-bottom:6px;">${esc(p.full_name)} (${esc(p.patient_code)})</div>`;
           if (!items.length) {
             results.innerHTML = header + `<div class="meta-line">No notifications yet.</div>`;

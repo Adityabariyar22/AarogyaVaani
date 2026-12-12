@@ -1,14 +1,15 @@
 :root {
-  --bg: #f6f7f4;
+  --bg: #f4f8fc;
   --surface: #ffffff;
-  --surface-muted: #f0f2ed;
-  --border: #dfe4dc;
-  --text: #16211c;
-  --text-muted: #5a6961;
-  --primary: #0f4c3a;
-  --primary-hover: #0a382a;
-  --primary-soft: #e6f1ec;
-  --accent: #1d7a5f;
+  --surface-muted: #edf4fb;
+  --border: #dbe6f2;
+  --text: #0f2942;
+  --text-muted: #52687e;
+  --primary: #0f2942;
+  --primary-hover: #0a1d30;
+  --primary-soft: #e6f0fa;
+  --accent: #0d9488;
+  --accent-soft: #e6f7f5;
   --danger: #dc2626;
   --danger-soft: #fef2f2;
   --danger-border: #fecaca;
@@ -16,8 +17,8 @@
   --warn-soft: #fffbeb;
   --info: #1d4ed8;
   --info-soft: #eff6ff;
-  --shadow-sm: 0 1px 3px rgba(15, 35, 25, 0.06);
-  --shadow-md: 0 8px 24px rgba(15, 35, 25, 0.07);
+  --shadow-sm: 0 1px 3px rgba(15, 41, 66, 0.06);
+  --shadow-md: 0 10px 28px rgba(15, 41, 66, 0.08);
   --radius: 14px;
 }
 
@@ -28,7 +29,8 @@
 body {
   margin: 0;
   font-family: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
-  background: var(--bg);
+  background-color: var(--bg);
+  background-image: url("data:image/svg+xml,%3Csvg width='60' height='60' viewBox='0 0 60 60' xmlns='http://www.w3.org/2000/svg'%3E%3Cg fill='none' fill-rule='evenodd'%3E%3Cg fill='%230f2942' fill-opacity='0.03'%3E%3Cpath d='M36 34v-4h-2v4h-4v2h4v4h2v-4h4v-2h-4zm0-30V0h-2v4h-4v2h4v4h2V6h4V4h-4zM6 34v-4H4v4H0v2h4v4h2v-4h4v-2H6zM6 4V0H4v4H0v2h4v4h2V6h4V4H6z'/%3E%3C/g%3E%3C/g%3E%3C/svg%3E");
   color: var(--text);
   line-height: 1.45;
 }
@@ -865,4 +867,87 @@ a {
 
 .hidden {
   display: none !important;
+}
+
+
+/* Healthcare SaaS Utility Bar & Hero Banner */
+.utility-bar {
+  background: #ffffff;
+  border-bottom: 1px solid var(--border);
+  padding: 6px 24px;
+  font-size: 12px;
+  color: var(--text-muted);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.utility-bar strong {
+  color: var(--primary);
+}
+
+.saas-hero-banner {
+  background: linear-gradient(135deg, #ffffff 0%, #eaf3fc 100%);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 20px 24px;
+  margin-bottom: 18px;
+  box-shadow: var(--shadow-sm);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 16px;
+}
+
+.saas-hero-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  padding: 4px 10px;
+  border-radius: 999px;
+  margin-bottom: 6px;
+}
+
+.saas-hero-title {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 800;
+  color: var(--primary);
+  letter-spacing: -0.02em;
+}
+
+.saas-hero-sub {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+.saas-hero-meta {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.saas-stat-chip {
+  background: #ffffff;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 8px 14px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.saas-stat-chip strong {
+  display: block;
+  color: var(--primary);
+  font-size: 14px;
 }
