@@ -377,7 +377,7 @@ def _extract_patient_code(text: str) -> str | None:
     compact = re.sub(r"(?<=\d)\s+(?=\d)", "", converted)
     # Match PAT-1001, PAT 1001, P A T 1001, पीएटी 1001, or "patient id/number 1001"
     m = re.search(
-        r"(?:\bP\s*A\s*T\b|\bPAT|पीएटी|patient\s*(?:id|number|no|code)|पेशेंट\s*(?:आईडी|नंबर))[\s\-:#]*(\d{3,6})\b",
+        r"(?:\bP\s*A\s*T|\bPAT|\bp8t|\bpet|\bpad|\bbat|पीएटी|patient\s*(?:id|number|no|code)|पेशेंट\s*(?:आईडी|नंबर))[\s\-:#]*(\d{3,6})\b",
         compact,
         re.IGNORECASE,
     )
